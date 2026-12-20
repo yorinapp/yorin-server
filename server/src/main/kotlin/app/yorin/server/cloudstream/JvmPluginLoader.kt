@@ -6,6 +6,8 @@ import app.yorin.cloudstream.engine.LoadedPlugin
 import app.yorin.cloudstream.engine.PluginLoader
 import com.lagradost.cloudstream3.APIHolder
 import com.lagradost.cloudstream3.APIHolder.removePluginMapping
+import com.lagradost.cloudstream3.MainActivity
+import com.lagradost.cloudstream3.plugins.PluginManager
 import com.lagradost.cloudstream3.plugins.BasePlugin
 import com.lagradost.cloudstream3.plugins.Plugin
 import com.lagradost.cloudstream3.utils.AppUtils.parseJson
@@ -27,6 +29,13 @@ class JvmPluginLoader(
 ) : PluginLoader {
 
     private val loaders = ConcurrentHashMap<String, URLClassLoader>()
+
+    private val byPath = ConcurrentHashMap<String, LoadedPlugin>()
+
+    init {
+        // What an extension's PluginManager.unloadPlugin(path) reaches.
+        PluginManager.unloader = { path -> byPath[path]?.let { unload(it) } }
+    }
 
     override fun load(file: File): LoadedPlugin {
         val manifestText = ZipFile(file).use { zip ->
@@ -67,10 +76,16 @@ class JvmPluginLoader(
         val apis = APIHolder.allProviders.filter { it.sourcePlugin == instance.filename }
         Log.i(TAG, "Loaded ${file.name}: ${apis.size} provider(s)")
         // Settings screens are Android UI: not offered on the server.
-        return LoadedPlugin(instance, apis, hasSettings = false)
+        val result = LoadedPlugin(instance, apis, hasSettings = false)
+        byPath[file.absolutePath] = result
+        PluginManager.registerLoaded(file.absolutePath, manifest.name ?: file.nameWithoutExtension)
+        runCatching { MainActivity.afterPluginsLoadedEvent(false) }
+            .onFailure { Log.w(TAG, "afterPluginsLoadedEvent observer failed: ${it.message}") }
+        return result
     }
 
     override fun unload(loaded: LoadedPlugin) {
+        loaded.plugin.filename?.let { byPath.remove(it); PluginManager.registerUnloaded(it) }
         try {
             loaded.plugin.beforeUnload()
         } catch (t: Throwable) {

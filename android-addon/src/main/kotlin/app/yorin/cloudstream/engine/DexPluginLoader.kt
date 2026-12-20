@@ -6,18 +6,28 @@ import android.content.res.Resources
 import android.util.Log
 import com.lagradost.cloudstream3.APIHolder
 import com.lagradost.cloudstream3.APIHolder.removePluginMapping
+import com.lagradost.cloudstream3.MainActivity
+import com.lagradost.cloudstream3.plugins.PluginManager
 import com.lagradost.cloudstream3.plugins.BasePlugin
 import com.lagradost.cloudstream3.plugins.Plugin
 import com.lagradost.cloudstream3.utils.AppUtils.parseJson
 import com.lagradost.cloudstream3.utils.extractorApis
 import dalvik.system.PathClassLoader
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Loads a `.cs3` the way CloudStream's PluginManager does: a PathClassLoader over the file (a ZIP with
  * `classes.dex` and `manifest.json`), the plugin class named in the manifest, then `load(context)`.
  */
 class DexPluginLoader(private val context: Context) : PluginLoader {
+
+    private val byPath = ConcurrentHashMap<String, LoadedPlugin>()
+
+    init {
+        // What an extension's PluginManager.unloadPlugin(path) reaches.
+        PluginManager.unloader = { path -> byPath[path]?.let { unload(it) } }
+    }
 
     override fun load(file: File): LoadedPlugin {
         // Android 14+ refuses to load writable dex files.
@@ -50,10 +60,16 @@ class DexPluginLoader(private val context: Context) : PluginLoader {
         }
         val apis = APIHolder.allProviders.filter { it.sourcePlugin == instance.filename }
         Log.i(TAG, "Loaded ${file.name}: ${apis.size} provider(s)")
-        return LoadedPlugin(instance, apis, (instance as? Plugin)?.openSettings != null)
+        val result = LoadedPlugin(instance, apis, (instance as? Plugin)?.openSettings != null)
+        byPath[file.absolutePath] = result
+        PluginManager.registerLoaded(file.absolutePath, manifest.name ?: file.nameWithoutExtension)
+        runCatching { MainActivity.afterPluginsLoadedEvent(false) }
+            .onFailure { Log.w(TAG, "afterPluginsLoadedEvent observer failed: ${it.message}") }
+        return result
     }
 
     override fun unload(loaded: LoadedPlugin) {
+        loaded.plugin.filename?.let { byPath.remove(it); PluginManager.registerUnloaded(it) }
         try {
             loaded.plugin.beforeUnload()
         } catch (t: Throwable) {

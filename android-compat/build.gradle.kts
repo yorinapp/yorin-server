@@ -29,4 +29,6 @@ dependencies {
     api(libs.gson)
     api(libs.androidx.annotation)
 
+    testImplementation(libs.junit)
+
 }
