@@ -216,8 +216,18 @@ class EngineTest {
     }
 
     @Test
-    fun hashMismatchRefusesTheInstall() = runBlocking {
+    fun hashMismatchStillInstalls() = runBlocking {
         fetcher.texts["https://repo.test/plugins.json"] = pluginList(1, hash = "sha256-" + "0".repeat(64))
+        val e = engine()
+        e.addRepo(repoUrl)
+        assertEquals(1, e.install(repoUrl, "FakeProvider").installedVersion)
+        assertEquals(1, File(dir, "extensions").listFiles()?.size ?: 0)
+        assertEquals(listOf("FakeProvider"), e.addons().map { it.internalName })
+    }
+
+    @Test
+    fun anEmptyDownloadIsRefused() = runBlocking {
+        fetcher.files["https://repo.test/Fake.cs3"] = ByteArray(0)
         val e = engine()
         e.addRepo(repoUrl)
         try {
@@ -228,7 +238,30 @@ class EngineTest {
         }
         assertTrue(loader.loaded.isEmpty())
         assertEquals(0, File(dir, "extensions").listFiles()?.size ?: 0)
-        assertTrue(e.addons().isEmpty())
+    }
+
+    @Test
+    fun aDownloadFarBelowTheDeclaredSizeIsRefused() = runBlocking {
+        fetcher.texts["https://repo.test/plugins.json"] =
+            pluginList(1).replace(""""version":1""", """"version":1,"fileSize":1000""")
+        val e = engine()
+        e.addRepo(repoUrl)
+        try {
+            e.install(repoUrl, "FakeProvider")
+            fail("expected an error")
+        } catch (ex: ApiException) {
+            assertEquals(502, ex.status)
+        }
+        assertEquals(0, File(dir, "extensions").listFiles()?.size ?: 0)
+    }
+
+    @Test
+    fun aDownloadNearTheDeclaredSizeInstalls() = runBlocking {
+        fetcher.texts["https://repo.test/plugins.json"] =
+            pluginList(1).replace(""""version":1""", """"version":1,"fileSize":8""")
+        val e = engine()
+        e.addRepo(repoUrl)
+        assertEquals(1, e.install(repoUrl, "FakeProvider").installedVersion)
     }
 
     @Test

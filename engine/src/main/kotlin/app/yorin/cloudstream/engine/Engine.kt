@@ -210,10 +210,21 @@ class Engine(
 
         val file = File(extensionsDir, "$internalName-${plugin.version}-${clock()}.cs3")
         val hash = fetcher.download(plugin.url, file, MAX_EXTENSION_BYTES)
+        // The hash comes from the same repository as the file, so it only guards against a damaged download, and some
+        // repositories ship a stale one (the .cs3 was updated, plugins.json was not). CloudStream installs anyway, so a
+        // mismatch is logged and the install goes on; an empty or clearly truncated file is still refused.
+        val size = file.length()
+        val declared = plugin.fileSize
+        if (size == 0L || (declared != null && declared > 0 && size < declared * TRUNCATED_BELOW)) {
+            file.delete()
+            throw ApiException(502, "The downloaded file is empty or incomplete.")
+        }
         plugin.fileHash?.let {
             if (!RepositoryParser.sameHash(it, hash)) {
-                file.delete()
-                throw ApiException(502, "The downloaded file does not match the hash in the repository.")
+                System.err.println(
+                    "warning: ${plugin.internalName} ${plugin.version}: file hash does not match the repository " +
+                        "(expected $it, got $hash); installing anyway",
+                )
             }
         }
 
@@ -338,6 +349,9 @@ class Engine(
 
     companion object {
         const val MAX_EXTENSION_BYTES = 50L * 1024 * 1024
+
+        /** A file under this share of the repository's `fileSize` counts as truncated (a stale size may be a bit off). */
+        const val TRUNCATED_BELOW = 0.9
         private const val STALE_MS = 15 * 60_000L
     }
 }

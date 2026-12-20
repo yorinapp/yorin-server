@@ -145,8 +145,17 @@ jobs:
         with:
           name: addon
           path: addon
+      # The add-on's version goes into manifest.json too: the Yorin Android app reads it and asks for the update
+      # (add-on updates are mandatory).
       - name: Checksums and manifest.json
-        run: ./gradlew -Pyorin.android=false :server:distManifest -Pyorin.dist.dir="$PWD/release"
+        run: |
+          ./gradlew -Pyorin.android=false :server:distManifest -Pyorin.dist.dir="$PWD/release"
+          code=$(sed -nE 's/^ *versionCode = ([0-9]+)$/\1/p' android-addon/build.gradle.kts | head -n1)
+          name=$(sed -nE 's/^ *versionName = "([^"]+)".*/\1/p' android-addon/build.gradle.kts | head -n1)
+          [[ -n "$code" && -n "$name" ]] || { echo "::error::no add-on versionCode/versionName in android-addon/build.gradle.kts"; exit 1; }
+          jq --argjson code "$code" --arg name "$name" \
+            '. + {addon: {versionCode: $code, versionName: $name, url: "Yorin-CloudStream.apk"}}' \
+            release/manifest.json > release/manifest.tmp && mv release/manifest.tmp release/manifest.json
       - name: Release
         env:
           GH_TOKEN: ${{ github.token }}
