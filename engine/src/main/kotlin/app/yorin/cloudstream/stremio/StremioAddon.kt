@@ -18,9 +18,18 @@ import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.cloudstream3.utils.Qualities
 import com.lagradost.cloudstream3.utils.SubtitleHelper
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import java.text.SimpleDateFormat
 import java.util.Collections
 import java.util.Date
@@ -38,6 +47,17 @@ data class AddonResponse(val status: Int, val body: Any?) {
 }
 
 /**
+ * How long a stream request waits for an extension's links. loadLinks runs as one shared job per (data, api) that
+ * stops after [hardMs] (or the api's own loadLinksTimeoutMs); a request answers at the first of: the job finished,
+ * [earlyMs] since the job started and at least one link, or [answerMs] since the request came (with what is there).
+ */
+data class LinkTimings(
+    val earlyMs: Long = 25_000L,
+    val answerMs: Long = 50_000L,
+    val hardMs: Long = 180_000L,
+)
+
+/**
  * One loaded extension as a Stremio add-on. Maps CloudStream's [MainAPI] calls to Stremio resources
  * (docs/cloudstream-companion.md in Yorin: "Mapping"). Pure Kotlin over the library, so it runs in JVM tests.
  */
@@ -48,6 +68,8 @@ class StremioAddon(
     private val description: String?,
     private val apis: List<MainAPI>,
     private val clock: () -> Long = System::currentTimeMillis,
+    private val linkTimings: LinkTimings = LinkTimings(),
+    private val linkScope: CoroutineScope = LINK_SCOPE,
 ) {
     private val pageSizes = ConcurrentHashMap<String, Int>()
     private val loadCache = TtlCache<String, LoadResponse>(clock, CACHE_LOAD_MS)
@@ -212,10 +234,27 @@ class StremioAddon(
             r.score?.let { put("imdbRating", String.format(Locale.ROOT, "%.1f", it.toFloat(10))) }
             r.actors?.map { it.actor.name }?.takeIf { it.isNotEmpty() }?.let { put("cast", it) }
             r.contentRating?.let { put("certification", it) }
+            // Standard Stremio ids, so the apps can ask other add-ons for streams of a title with a cs3: id.
+            imdbIdOf(r)?.let { put("imdb_id", it) }
+            tmdbIdOf(r)?.let { put("moviedb_id", it) }
             if (type == StremioTypes.SERIES && episodes.isNotEmpty()) {
                 put("videos", episodes.mapIndexed { index, e -> videoOf(index, e) })
             }
         }
+    }
+
+    /** The IMDb id ("tt…") an extension gave the title (CloudStream's addImdbId/addImdbUrl, or sync data "imdb"). */
+    internal fun imdbIdOf(r: LoadResponse): String? {
+        val raw = runCatching { with(LoadResponse) { r.getImdbId() } }.getOrNull()
+            ?: runCatching { r.syncData["imdb"] }.getOrNull()
+        return raw?.let { IMDB_ID.find(it)?.value }
+    }
+
+    /** The TMDB id an extension gave the title (CloudStream's addTMDbId, or sync data "tmdb"). */
+    internal fun tmdbIdOf(r: LoadResponse): Int? {
+        val raw = runCatching { with(LoadResponse) { r.getTMDbId() } }.getOrNull()
+            ?: runCatching { r.syncData["tmdb"] }.getOrNull()
+        return raw?.trim()?.toIntOrNull()?.takeIf { it > 0 }
     }
 
     private data class EpisodeRef(val episode: Episode, val dub: Boolean)
@@ -249,11 +288,17 @@ class StremioAddon(
         val payload = StremioIds.decode(internalName, id) ?: return AddonResponse.notFound("unknown id")
         return try {
             val target = resolve(type, payload)
-            val streams = when (target) {
-                is Target.Torrent -> listOfNotNull(torrentStream(target))
-                is Target.Links -> collect(target).links.mapNotNull { streamOf(it) }
+            when (target) {
+                is Target.Torrent -> AddonResponse.ok(mapOf("streams" to listOfNotNull(torrentStream(target))))
+                is Target.Links -> {
+                    val answer = collect(target)
+                    val streams = answer.result.links.mapNotNull { streamOf(it) }
+                    // "partial": the extension is still looking; the full list is cached when it finishes.
+                    AddonResponse.ok(
+                        if (answer.partial) mapOf("streams" to streams, "partial" to true) else mapOf("streams" to streams),
+                    )
+                }
             }
-            AddonResponse.ok(mapOf("streams" to streams))
         } catch (e: CancellationException) {
             throw e
         } catch (_: NotImplementedError) {
@@ -267,7 +312,7 @@ class StremioAddon(
         val payload = StremioIds.decode(internalName, id) ?: return AddonResponse.notFound("unknown id")
         return try {
             val target = resolve(type, payload)
-            val subs = (target as? Target.Links)?.let { collect(it).subtitles }.orEmpty()
+            val subs = (target as? Target.Links)?.let { collect(it).result.subtitles }.orEmpty()
             AddonResponse.ok(mapOf("subtitles" to subs.mapIndexed { i, s -> subtitleOf(i, s) }))
         } catch (e: CancellationException) {
             throw e
@@ -310,35 +355,109 @@ class StremioAddon(
         return if (match == null) apis else listOf(match) + apis.filter { it !== match }
     }
 
-    private data class LinkResult(val links: List<ExtractorLink>, val subtitles: List<SubtitleFile>)
+    private data class LinkResult(val links: List<ExtractorLink>, val subtitles: List<SubtitleFile>) {
+        fun isEmpty() = links.isEmpty() && subtitles.isEmpty()
+    }
 
-    private suspend fun collect(target: Target.Links): LinkResult {
-        linkCache[target.data]?.let { return it }
+    /** What a request answers with: [partial] when the extension had not finished yet. */
+    private data class LinkAnswer(val result: LinkResult, val partial: Boolean)
+
+    /** One running loadLinks(data) of one api, shared by every request for the same data. */
+    private class LinkJob(val startedAt: Long) {
+        val links: MutableList<ExtractorLink> = Collections.synchronizedList(ArrayList())
+        val subs: MutableList<SubtitleFile> = Collections.synchronizedList(ArrayList())
+        val firstLink = CompletableDeferred<Unit>()
+        val done = CompletableDeferred<Unit>()
+        @Volatile var error: Throwable? = null
+        lateinit var job: Job
+
+        fun snapshot() = LinkResult(
+            synchronized(links) { links.distinctBy { it.url } },
+            synchronized(subs) { subs.distinctBy { it.url } },
+        )
+    }
+
+    private class LinkKey(val api: MainAPI, val data: String) {
+        override fun equals(other: Any?) = other is LinkKey && other.api === api && other.data == data
+        override fun hashCode() = System.identityHashCode(api) * 31 + data.hashCode()
+    }
+
+    private val linkJobs = ConcurrentHashMap<LinkKey, LinkJob>()
+
+    private suspend fun collect(target: Target.Links): LinkAnswer {
+        linkCache[target.data]?.let { return LinkAnswer(it, partial = false) }
         var last: Throwable? = null
         for (api in target.apis) {
-            val links = Collections.synchronizedList(ArrayList<ExtractorLink>())
-            val subs = Collections.synchronizedList(ArrayList<SubtitleFile>())
-            try {
-                io(api.loadLinksTimeoutMs ?: DEFAULT_LINKS_TIMEOUT_MS) {
-                    api.loadLinks(target.data, false, { subs += it }, { links += it })
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                last = e
-            }
-            if (links.isNotEmpty() || subs.isNotEmpty()) {
-                val result = LinkResult(
-                    links.distinctBy { it.url },
-                    subs.distinctBy { it.url },
-                )
-                linkCache[target.data] = result
-                return result
-            }
+            val lj = linkJob(api, target.data)
+            awaitAnswer(lj)
+            // Read "finished" before the links: a finished job's list no longer changes.
+            val finished = lj.done.isCompleted
+            val result = lj.snapshot()
+            if (!result.isEmpty()) return LinkAnswer(result, partial = !finished)
+            if (finished) lj.error?.let { last = it }
         }
         last?.let { throw it }
-        return LinkResult(emptyList(), emptyList())
+        return LinkAnswer(LinkResult(emptyList(), emptyList()), partial = false)
     }
+
+    /** The running job for (api, data), or a new one. It lives in [linkScope], so a request that goes away leaves it. */
+    private fun linkJob(api: MainAPI, data: String): LinkJob {
+        val key = LinkKey(api, data)
+        val lj = linkJobs.computeIfAbsent(key) {
+            LinkJob(monotonicMs()).also { lj ->
+                lj.job = linkScope.launch(start = CoroutineStart.LAZY) { runLinks(key, lj) }
+            }
+        }
+        lj.job.start()
+        return lj
+    }
+
+    private suspend fun runLinks(key: LinkKey, lj: LinkJob) {
+        val api = key.api
+        val hardMs = api.loadLinksTimeoutMs ?: linkTimings.hardMs
+        try {
+            withTimeout(hardMs) {
+                api.loadLinks(
+                    key.data,
+                    false,
+                    { lj.subs += it },
+                    { lj.links += it; lj.firstLink.complete(Unit) },
+                )
+            }
+        } catch (_: TimeoutCancellationException) {
+            // The links found so far are kept; only an empty result reads as an error.
+            lj.error = IllegalStateException("The extension found no links in ${hardMs / 1000} s")
+        } catch (e: CancellationException) {
+            lj.error = e
+            throw e
+        } catch (e: Throwable) {
+            lj.error = e
+        } finally {
+            val result = lj.snapshot()
+            if (!result.isEmpty()) linkCache[key.data] = result
+            linkJobs.remove(key, lj)
+            lj.done.complete(Unit)
+        }
+    }
+
+    /**
+     * Waits for the first of: the job finished; [LinkTimings.earlyMs] since it started and a link is there;
+     * [LinkTimings.answerMs] since this request came. The caller's own cancellation still propagates.
+     */
+    private suspend fun awaitAnswer(lj: LinkJob) {
+        withTimeoutOrNull(linkTimings.answerMs) {
+            val earlyLeft = lj.startedAt + linkTimings.earlyMs - monotonicMs()
+            val finishedEarly = earlyLeft > 0 && withTimeoutOrNull(earlyLeft) { lj.done.await() } != null
+            if (!finishedEarly) {
+                select<Unit> {
+                    lj.done.onAwait {}
+                    lj.firstLink.onAwait {}
+                }
+            }
+        }
+    }
+
+    private fun monotonicMs() = System.nanoTime() / 1_000_000L
 
     internal fun streamOf(link: ExtractorLink): Map<String, Any?>? {
         if (link.url.isBlank() || link.javaClass.simpleName == "DrmExtractorLink") return null
@@ -441,8 +560,11 @@ class StremioAddon(
 
     companion object {
         private val CATALOG_ID = Regex("a(\\d+)(r\\d+|s)")
+        private val IMDB_ID = Regex("tt\\d{4,}")
         private const val DEFAULT_TIMEOUT_MS = 30_000L
-        private const val DEFAULT_LINKS_TIMEOUT_MS = 60_000L
+
+        /** Engine-wide scope for shared loadLinks jobs: no request owns them, one failing stops no other. */
+        private val LINK_SCOPE = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         private const val CACHE_LOAD_MS = 5 * 60_000L
         private const val CACHE_LINKS_MS = 2 * 60_000L
     }

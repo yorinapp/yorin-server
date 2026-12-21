@@ -72,6 +72,11 @@ On start it prints the address (for `--host 0.0.0.0`, this computer's LAN addres
 - `server/` - dex2jar conversion and plugin loading, the Suwayomi child process and proxy, the HTTP server, the
   Aniyomi extensions' Stremio add-ons (`aniyomi/AniyomiAddons`), pairing, Bonjour, `main`, and the release build
   (`dist`).
+- `wasm-converter/` - the iPhone runtime's WebAssembly converter (TeaVM, Wasm GC): `extension-host/`'s dex2jar code
+  compiled unchanged plus an in-memory driver, exporting `convertToJar(bytes, hostTable, cells)`. Part of the build
+  only with `:server:iosClasspath` (which writes `server/build/ios/wasm/`: `converter.wasm`,
+  `converter.wasm-runtime.js`, `host-table.txt`), `:wasm-converter:iosBundle` or `-Pyorin.wasm=true`;
+  `-Pyorin.wasm=false` leaves it out.
 - `scripts/e2e-dist.sh` - end to end on a release archive (below).
 
 ## Release builds

@@ -44,3 +44,14 @@ val androidSdk = providers.environmentVariable("ANDROID_HOME").orElse(providers.
 if (androidFlag == "true" || (androidFlag != "false" && androidSdk != null)) {
     include(":android-addon", ":android-addon:compat", ":android-addon:example-extension")
 }
+
+// The WebAssembly converter for the iPhone runtime (wasm-converter/, TeaVM). Only when asked for: with
+// -Pyorin.wasm=true, or when the tasks named include the iPhone runtime (`:server:iosClasspath`, which then writes it
+// to server/build/ios/wasm) or the module itself; -Pyorin.wasm=false leaves it out.
+val wasmFlag = providers.gradleProperty("yorin.wasm").orNull
+val wasmRequested = gradle.startParameter.taskNames.any {
+    it.removePrefix(":") == "server:iosClasspath" || it == "iosClasspath" || it.contains("wasm-converter")
+}
+if (wasmFlag == "true" || (wasmFlag != "false" && wasmRequested)) {
+    include(":wasm-converter")
+}

@@ -2,6 +2,10 @@ package app.yorin.cloudstream.stremio
 
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
+import com.lagradost.cloudstream3.LoadResponse
+import com.lagradost.cloudstream3.TvType
+import com.lagradost.cloudstream3.newMovieLoadResponse
+import com.lagradost.cloudstream3.newTvSeriesLoadResponse
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -160,6 +164,45 @@ class StremioAddonTest {
         assertEquals("movie", meta["type"].asText())
         assertEquals("98 min", meta["runtime"].asText())
         assertFalse(meta.has("videos"))
+    }
+
+    @Test
+    fun metaCarriesImdbAndTmdbIdsWhenTheExtensionGivesThem() = runBlocking {
+        val r = api.newMovieLoadResponse("The Movie", "https://fake.test/movie/x", TvType.Movie, "data") {
+            with(LoadResponse) {
+                addImdbId("tt0111161")
+                addTMDbId("278")
+            }
+        }
+        val meta = json(addon.metaOf("cs3:x", r))
+        assertEquals("tt0111161", meta["imdb_id"].asText())
+        assertEquals(278, meta["moviedb_id"].asInt())
+        assertTrue(meta["moviedb_id"].isInt)
+    }
+
+    @Test
+    fun metaReadsPlainSyncDataKeysAndAnImdbUrl() = runBlocking {
+        val series = api.newTvSeriesLoadResponse("The Series", "https://fake.test/series/x", TvType.TvSeries, emptyList()) {
+            syncData["imdb"] = "https://www.imdb.com/title/tt0903747/"
+            syncData["tmdb"] = "1396"
+        }
+        val meta = json(addon.metaOf("cs3:y", series))
+        assertEquals("tt0903747", meta["imdb_id"].asText())
+        assertEquals(1396, meta["moviedb_id"].asInt())
+    }
+
+    @Test
+    fun metaWithoutIdsHasNoImdbOrTmdbFields() = runBlocking {
+        val meta = body(addon.meta("movie", StremioIds.encode("FakeProvider", "https://fake.test/movie/x")))["meta"]
+        assertFalse(meta.has("imdb_id"))
+        assertFalse(meta.has("moviedb_id"))
+        val junk = api.newMovieLoadResponse("The Movie", "https://fake.test/movie/x", TvType.Movie, "data") {
+            syncData["imdb"] = "not an id"
+            syncData["tmdb"] = "tv/abc"
+        }
+        val junkMeta = json(addon.metaOf("cs3:z", junk))
+        assertFalse(junkMeta.has("imdb_id"))
+        assertFalse(junkMeta.has("moviedb_id"))
     }
 
     @Test

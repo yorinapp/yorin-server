@@ -85,7 +85,7 @@ class Dex2JarConverter(private val hostClasses: ClassLoader = Dex2JarConverter::
          * Part of every cached jar's name. Raise it when the converter's output changes (fewer stubbed methods, a fix):
          * jars converted by an older runtime are then converted again once, not reused for ever.
          */
-        const val OUTPUT_VERSION = 2
+        const val OUTPUT_VERSION = 3
 
         /**
          * ASM's per-class limits for computing frames and maxima (default 10 MB, 100 million operations) are a guard
@@ -101,6 +101,7 @@ class Dex2JarConverter(private val hostClasses: ClassLoader = Dex2JarConverter::
     }
 
     override fun convert(apk: File, jar: File) {
+        if (ExternalConverter.tryConvert(apk, jar)) return
         val errors = java.util.Collections.synchronizedList(ArrayList<String>())
         val skipped = java.util.Collections.synchronizedList(ArrayList<String>())
         val direct = java.util.Collections.synchronizedList(ArrayList<String>())

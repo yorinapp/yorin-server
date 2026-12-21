@@ -373,10 +373,22 @@ fun writeManifest(dir: File) {
 
 // The iPhone runtime's jars (yorinapp/yorin tools/ios-runtime): the extension host plus Yorin Server's CloudStream
 // engine (app.yorin.server.ios.IosServer).
-tasks.register<Sync>("iosClasspath") {
+val iosClasspath = tasks.register<Sync>("iosClasspath") {
     from(tasks.jar)
     from(configurations.runtimeClasspath)
     into(layout.buildDirectory.dir("ios/lib"))
+}
+
+// The WebAssembly converter next to the jars (build/ios/wasm: converter.wasm, its runtime js and the host table of
+// exactly these jars), when the module is part of the build (settings.gradle.kts: with iosClasspath, unless
+// -Pyorin.wasm=false).
+if (rootProject.findProject(":wasm-converter") != null) {
+    val iosWasm = tasks.register<Sync>("iosWasm") {
+        dependsOn(":wasm-converter:iosBundle")
+        from(rootProject.layout.projectDirectory.dir("wasm-converter/build/ios-wasm"))
+        into(layout.buildDirectory.dir("ios/wasm"))
+    }
+    iosClasspath.configure { finalizedBy(iosWasm) }
 }
 
 tasks.register("dist") {
