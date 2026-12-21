@@ -24,17 +24,43 @@ application {
 }
 
 // The release version: -Pyorin.version=<x.y.z> (the release workflow passes the tag without its "v").
-val serverVersion = providers.gradleProperty("yorin.version").getOrElse("0.1.0-dev")
+// The iPhone runtime jars (:server:iosClasspath) are built without it and get a version of their own, so the app can
+// show when the engine changed: the latest tag (without "v") plus "+<commits since>" when HEAD is past it, then
+// "-ios"; no tag yet: "0.1.0-ios.<commit count>".
+fun gitOutput(vararg args: String): String? = try {
+    val process = ProcessBuilder(listOf("git", *args)).directory(rootDir).redirectErrorStream(true).start()
+    val text = process.inputStream.bufferedReader().readText().trim()
+    if (process.waitFor() == 0 && text.isNotEmpty()) text else null
+} catch (_: Exception) {
+    null
+}
+
+fun iosVersion(): String {
+    val described = gitOutput("describe", "--tags", "--match", "v[0-9]*", "--long")
+    val match = described?.let { Regex("""^v?(.+)-(\d+)-g[0-9a-f]+$""").matchEntire(it) }
+    if (match != null) {
+        val (tag, ahead) = match.destructured
+        return if (ahead == "0") "$tag-ios" else "$tag+$ahead-ios"
+    }
+    return "0.1.0-ios.${gitOutput("rev-list", "--count", "HEAD") ?: "0"}"
+}
+
+val buildsIosRuntime = gradle.startParameter.taskNames.any { it.substringAfterLast(':') == "iosClasspath" }
+val serverVersion = providers.gradleProperty("yorin.version").orNull
+    ?: if (buildsIosRuntime) iosVersion() else "0.1.0-dev"
+// The runtime package number the iPhone app ships this engine in (-Pyorin.iosRuntime=7), shown beside the version.
+val iosRuntime = providers.gradleProperty("yorin.iosRuntime").orNull?.trim()?.takeIf { it.toIntOrNull() != null }
 version = serverVersion
 
 val generateVersion = tasks.register("generateVersion") {
     val out = layout.buildDirectory.dir("generated/version")
     inputs.property("version", serverVersion)
+    inputs.property("runtime", iosRuntime ?: "")
     outputs.dir(out)
     doLast {
         val file = out.get().file("app/yorin/server/version.properties").asFile
         file.parentFile.mkdirs()
-        file.writeText("version=$serverVersion\n")
+        file.writeText("version=$serverVersion\n" + (iosRuntime?.let { "runtime=$it\n" } ?: ""))
     }
 }
 sourceSets.main { resources.srcDir(generateVersion) }

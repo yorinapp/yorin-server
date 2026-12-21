@@ -37,6 +37,15 @@ class JvmPluginLoader(
         PluginManager.unloader = { path -> byPath[path]?.let { unload(it) } }
     }
 
+    @Volatile
+    private var phase: (String) -> Unit = {}
+
+    override fun onPhase(listener: (String) -> Unit) {
+        phase = listener
+    }
+
+    override fun isReady(file: File): Boolean = converter.isConverted(file)
+
     override fun load(file: File): LoadedPlugin {
         val manifestText = ZipFile(file).use { zip ->
             val entry = zip.getEntry("manifest.json") ?: throw IllegalStateException("not a .cs3: no manifest.json")
@@ -47,7 +56,9 @@ class JvmPluginLoader(
         // `requiresResources` is mostly for an extension's settings screen (Android layouts), which the server never
         // shows: load it anyway, and say why only if loading fails.
 
+        phase("converting")
         val jar = converter.jarFor(file)
+        phase("loading")
         val loader = URLClassLoader("cs3:${file.name}", arrayOf(jar.toURI().toURL()), javaClass.classLoader)
         val instance = try {
             loader.loadClass(className).getDeclaredConstructor().newInstance() as? BasePlugin

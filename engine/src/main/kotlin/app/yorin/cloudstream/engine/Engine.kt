@@ -33,6 +33,25 @@ class Engine(
     private val clock: () -> Long = System::currentTimeMillis,
 ) : ExtensionService {
 
+    /** What the engine is busy with right now: [phase] is downloading, converting or loading. */
+    class Activity(val phase: String, val extension: String)
+
+    @Volatile
+    private var activity: Activity? = null
+
+    /** The install or load in progress, for a cheap status call that never waits for the lock. */
+    fun currentActivity(): Activity? = activity
+
+    private inline fun <T> doing(phase: String, extension: String, block: () -> T): T {
+        val before = activity
+        activity = Activity(phase, extension)
+        try {
+            return block()
+        } finally {
+            activity = before
+        }
+    }
+
     private class Live(val loaded: LoadedPlugin?, val addon: StremioAddon?, val error: String?)
 
     private val lock = Mutex()
@@ -43,37 +62,54 @@ class Engine(
     /** Installed extensions still loading after a [start] with `inBackground`; a request for one waits for it. */
     private val loading = ConcurrentHashMap<String, CompletableDeferred<Unit>>()
 
+    init {
+        loader.onPhase { phase -> activity?.let { activity = Activity(phase, it.extension) } }
+    }
+
+    /**
+     * Loads one extension at a time: a conversion takes most of the device's memory, so two never run together. It
+     * is not the state lock, so installs, removals and repository calls go on while one converts, and an install
+     * waits for its turn only when it has to convert too.
+     */
+    private val loadGate = Mutex()
+
     /**
      * Loads every installed extension. Called once at process start; requests wait for it. With [inBackground] (the
-     * iPhone, where a large extension takes minutes to load) the engine answers at once and loads them one by one
-     * after: the add-on list still names each, and a request for one waits until that one has loaded.
+     * iPhone, where a large extension takes minutes to convert) the engine answers at once and loads in the
+     * background: the ones whose converted jar is already there first, in their order, then the ones that need a
+     * conversion, the smallest first. The add-on list still names each, a request for one waits until that one has
+     * loaded, and the loaded ones serve meanwhile.
      */
     suspend fun start(inBackground: Boolean = false) {
         lock.withLock {
             state = store.load()
-            if (inBackground) {
-                for (installed in state.installed) loading[installed.internalName] = CompletableDeferred()
-            } else {
-                for (installed in state.installed) loadInstalled(installed)
-            }
+            if (inBackground) for (installed in state.installed) loading[installed.internalName] = CompletableDeferred()
+        }
+        if (!inBackground) {
+            for (installed in state.installed.toList()) loadAndPublish(installed)
+            ready.complete(Unit)
+            return
         }
         ready.complete(Unit)
-        if (!inBackground) return
         thread(name = "cloudstream-load", isDaemon = true) {
             runBlocking {
-                for (installed in state.installed.toList()) {
+                for (installed in loadOrder(state.installed.toList())) {
                     val name = installed.internalName
                     try {
-                        lock.withLock {
-                            val current = state.installed.firstOrNull { it.internalName == name }
-                            if (current != null && live[name] == null) loadInstalled(current)
-                        }
+                        val current = lock.withLock { state.installed.firstOrNull { it.internalName == name } }
+                        if (current != null && live[name] == null) loadAndPublish(current)
                     } finally {
                         loading.remove(name)?.complete(Unit)
                     }
                 }
             }
         }
+    }
+
+    /** The extensions that load without converting first (in their order), then the others by size, smallest first. */
+    internal fun loadOrder(installed: List<InstalledExtension>): List<InstalledExtension> {
+        val (quick, slow) = installed.partition { runCatching { loader.isReady(fileOf(it)) }.getOrDefault(true) }
+        return quick + slow.sortedBy { fileOf(it).length() }
     }
 
     private suspend fun awaitLoaded(internalName: String) {
@@ -208,8 +244,17 @@ class Engine(
                 ?: throw ApiException(404, "unknown extension $internalName")
         }
 
-        val file = File(extensionsDir, "$internalName-${plugin.version}-${clock()}.cs3")
-        val hash = fetcher.download(plugin.url, file, MAX_EXTENSION_BYTES)
+        // The same version already on the device, intact: nothing to download (its converted jar is cached by hash).
+        val existing = state.installed.firstOrNull { it.internalName == internalName }
+            ?.takeIf { it.plugin.version == plugin.version && it.repoUrl == repo.url }
+            ?.let { fileOf(it) }
+            ?.takeIf { it.isFile && it.length() > 0 }
+        val declaredHash = plugin.fileHash
+        val reuse = existing != null && declaredHash != null && RepositoryParser.sameHash(declaredHash, sha256(existing))
+        val file = if (reuse) existing!! else File(extensionsDir, "$internalName-${plugin.version}-${clock()}.cs3")
+        val hash = if (reuse) declaredHash!! else doing("downloading", internalName) {
+            fetcher.download(plugin.url, file, MAX_EXTENSION_BYTES)
+        }
         // The hash comes from the same repository as the file, so it only guards against a damaged download, and some
         // repositories ship a stale one (the .cs3 was updated, plugins.json was not). CloudStream installs anyway, so a
         // mismatch is logged and the install goes on; an empty or clearly truncated file is still refused.
@@ -228,13 +273,21 @@ class Engine(
             }
         }
 
-        lock.withLock {
-            state.installed.firstOrNull { it.internalName == internalName }?.let { remove(it) }
+        val toLoad = lock.withLock {
+            state.installed.firstOrNull { it.internalName == internalName }?.let { old ->
+                if (reuse) {
+                    live.remove(internalName)?.loaded?.let { runCatching { loader.unload(it) } }
+                    state = state.copy(installed = state.installed.filter { it.internalName != internalName })
+                } else {
+                    remove(old)
+                }
+            }
             val installed = InstalledExtension(internalName, repo.url, file.name, plugin)
             state = state.copy(installed = state.installed + installed)
             store.save(state)
-            loadInstalled(installed)
+            installed
         }
+        loadAndPublish(toLoad)
         return extensionView(plugin, repo.url)
     }
 
@@ -266,19 +319,28 @@ class Engine(
         return File(extensionsDir, stored.name)
     }
 
-    private fun loadInstalled(installed: InstalledExtension) {
+    /** Loads [installed] (waiting for its turn at the gate, outside the state lock) and makes it live. */
+    private suspend fun loadAndPublish(installed: InstalledExtension) {
         val name = installed.internalName
-        live.remove(name)?.loaded?.let { runCatching { loader.unload(it) } }
-        val file = fileOf(installed)
-        if (!file.exists()) {
-            live[name] = Live(null, null, "The extension file is missing; install it again.")
-            return
-        }
-        try {
-            val loaded = loader.load(file)
-            if (loaded.apis.isEmpty()) {
-                live[name] = Live(loaded, null, "This extension has no sources to browse: it only adds features to the CloudStream app (such as more repositories or settings).")
+        val result = loadGate.withLock { load(installed) }
+        lock.withLock {
+            // Removed or replaced while it converted: what was built is of no use.
+            if (state.installed.none { it === installed || (it.internalName == name && it.file == installed.file) }) {
+                result.loaded?.let { runCatching { loader.unload(it) } }
                 return
+            }
+            live.put(name, result)?.loaded?.let { old -> if (old !== result.loaded) runCatching { loader.unload(old) } }
+        }
+    }
+
+    private fun load(installed: InstalledExtension): Live {
+        val name = installed.internalName
+        val file = fileOf(installed)
+        if (!file.exists()) return Live(null, null, "The extension file is missing; install it again.")
+        try {
+            val loaded = doing("loading", name) { loader.load(file) }
+            if (loaded.apis.isEmpty()) {
+                return Live(loaded, null, "This extension has no sources to browse: it only adds features to the CloudStream app (such as more repositories or settings).")
             }
             val addon = StremioAddon(
                 internalName = name,
@@ -287,10 +349,25 @@ class Engine(
                 description = installed.plugin.description,
                 apis = loaded.apis,
             )
-            live[name] = Live(loaded, addon, null)
+            return Live(loaded, addon, null)
         } catch (t: Throwable) {
-            live[name] = Live(null, null, shortMessage(t))
+            // Whatever the attempt held (a half-built class loader, a huge method's analysis) goes before the next.
+            if (t is OutOfMemoryError || t is StackOverflowError) System.gc()
+            return Live(null, null, shortMessage(t))
         }
+    }
+
+    private fun sha256(file: File): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                val n = input.read(buffer)
+                if (n < 0) break
+                digest.update(buffer, 0, n)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
     }
 
     // ---- add-ons ------------------------------------------------------------------------------------------
@@ -342,12 +419,18 @@ class Engine(
     }
 
     private fun shortMessage(t: Throwable): String {
+        // These two are about this device, not the extension: say so.
+        val errors = generateSequence(t) { it.cause }
+        if (errors.any { it is OutOfMemoryError }) return TOO_LARGE
+        if (errors.any { it is StackOverflowError }) return TOO_DEEP
         val root = generateSequence(t) { it.cause }.last()
         val text = "${root.javaClass.simpleName}: ${root.message ?: ""}".trim().trimEnd(':')
         return text.lineSequence().first().take(300)
     }
 
     companion object {
+        const val TOO_LARGE = "This extension is too large for this device's memory."
+        const val TOO_DEEP = "This extension is too complex to run on this device."
         const val MAX_EXTENSION_BYTES = 50L * 1024 * 1024
 
         /** A file under this share of the repository's `fileSize` counts as truncated (a stale size may be a bit off). */

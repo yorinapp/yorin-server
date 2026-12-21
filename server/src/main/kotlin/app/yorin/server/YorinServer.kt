@@ -73,10 +73,20 @@ class YorinServer(
         if (ServerConfig.SUWAYOMI in config.engines) {
             suwayomi = suwayomiFactory(File(config.dataDir, "suwayomi")).also { it.startAsync() }
         }
+        bind(config.port)
+        if (config.mdns && MdnsAdvertiser.shouldAdvertise(advertisedAddress)) {
+            mdns = MdnsAdvertiser(advertisedAddress, port, config.name, identity.serverId, AdminApi.API_VERSION)
+                .also { it.startAsync() }
+        }
+        return this
+    }
+
+    /** Builds and starts the HTTP listener on [port] (0 picks one). */
+    private fun bind(port: Int) {
         val router = engine?.let { e -> Router(identity.token, e, AdminApi(e, VERSION, { baseUrl }, mapper), mapper) }
         http = YorinHttpServer(
             host = config.host,
-            port = config.port,
+            port = port,
             token = identity.token,
             info = ::info,
             router = router,
@@ -86,9 +96,30 @@ class YorinServer(
             pair = { pairing().json() },
             json = { mapper.writeValueAsString(it) },
         ).also { it.start(NanoHTTPD.SOCKET_READ_TIMEOUT, false) }
-        if (config.mdns && MdnsAdvertiser.shouldAdvertise(advertisedAddress)) {
-            mdns = MdnsAdvertiser(advertisedAddress, port, config.name, identity.serverId, AdminApi.API_VERSION)
-                .also { it.startAsync() }
+    }
+
+    /** Whether the HTTP listener is bound and its accept thread runs. */
+    val isListening: Boolean get() = http?.isAlive == true
+
+    /** Closes the listener and its threads; the engines stay loaded. Does nothing when it is closed already. */
+    @Synchronized
+    fun stopListener() {
+        http?.stop()
+    }
+
+    /**
+     * Replaces a closed or dead listener with a new one, on the same port when it is free, else on any. The engines,
+     * their loaded extensions and the token stay.
+     */
+    @Synchronized
+    fun rebind(): YorinServer {
+        if (isListening) return this
+        val previous = http?.listeningPort?.takeIf { it > 0 } ?: config.port
+        http?.stop()
+        try {
+            bind(previous)
+        } catch (e: java.io.IOException) {
+            bind(0)
         }
         return this
     }
@@ -123,6 +154,8 @@ class YorinServer(
         "serverId" to identity.serverId,
         "name" to config.name,
         "version" to VERSION,
+        // The runtime package the iPhone app shipped this engine in (-Pyorin.iosRuntime at build time), else null.
+        "runtime" to RUNTIME,
         "apiVersion" to AdminApi.API_VERSION,
         "engines" to buildList {
             if (ServerConfig.CLOUDSTREAM in config.engines) {
@@ -146,6 +179,12 @@ class YorinServer(
 
     companion object {
         private const val TAG = "YorinServer"
+
+        val RUNTIME: Int? by lazy {
+            val props = Properties()
+            YorinServer::class.java.getResourceAsStream("/app/yorin/server/version.properties")?.use { props.load(it) }
+            props.getProperty("runtime")?.toIntOrNull()
+        }
 
         val VERSION: String by lazy {
             val props = Properties()

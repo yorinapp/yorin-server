@@ -371,7 +371,7 @@ class ExtensionHost @JvmOverloads constructor(
         return JsonPrimitive(true)
     }
 
-    private fun jarFor(record: InstalledRecord) = File(jarsDir, "${record.pkgName}-${record.apkSha256.take(16)}.jar")
+    private fun jarFor(record: InstalledRecord) = File(jarsDir, "${record.pkgName}-${record.apkSha256.take(16)}-c${Dex2JarConverter.OUTPUT_VERSION}.jar")
 
     /** Loads the extensions installed before, once. */
     @Synchronized

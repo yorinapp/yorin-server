@@ -45,6 +45,26 @@ class YorinHttpServer(
 ) : NanoHTTPD(host, port) {
     private val proxy by lazy { proxyFactory() }
 
+    init {
+        // The accept thread starts each connection's thread; an OutOfMemoryError there would end the accept loop and
+        // leave the port bound and dead. The connection is dropped instead and the loop goes on.
+        val threads = DefaultAsyncRunner()
+        setAsyncRunner(object : AsyncRunner {
+            override fun closeAll() = threads.closeAll()
+
+            override fun closed(clientHandler: ClientHandler) = threads.closed(clientHandler)
+
+            override fun exec(clientHandler: ClientHandler) {
+                try {
+                    threads.exec(clientHandler)
+                } catch (t: Throwable) {
+                    runCatching { clientHandler.close() }
+                    System.gc()
+                }
+            }
+        })
+    }
+
 
     /** `http://<host>[:port]` of the request being answered on this thread (or coroutine), else null. */
     private val requestOrigin = ThreadLocal<String?>()
@@ -65,7 +85,19 @@ class YorinHttpServer(
 
     override fun useGzipWhenAccepted(r: Response): Boolean = false
 
-    override fun serve(session: IHTTPSession): Response {
+    /**
+     * A request that runs out of memory (or stack) is answered with 503 and the heap it held is let go; the accept
+     * loop and the other requests go on.
+     */
+    override fun serve(session: IHTTPSession): Response = try {
+        serveRequest(session)
+    } catch (t: Throwable) {
+        if (t is VirtualMachineError && t !is OutOfMemoryError && t !is StackOverflowError) throw t
+        System.gc()
+        reply(HttpReply(503, """{"error":"${if (t is OutOfMemoryError) "the engine is out of memory" else "the request failed"}"}"""))
+    }
+
+    private fun serveRequest(session: IHTTPSession): Response {
         val method = session.method?.name ?: return reply(HttpReply(405, """{"error":"method not allowed"}"""))
         if (method == "OPTIONS") return reply(HttpReply(204, ""))
         val uri = session.uri

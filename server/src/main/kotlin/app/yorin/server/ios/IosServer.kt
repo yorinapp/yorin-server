@@ -14,7 +14,13 @@ import java.io.File
  * and no Suwayomi. The app pairs with it like with any Yorin Server. CloudStream's HTTP goes through URLSession
  * ([NativeHostHttp]), as the Mihon host's does.
  *
- * Reached through `IosHost.call("server.start", {"dataDir", "port"})`, which answers `{url, token, serverId}`.
+ * Reached through `IosHost.call`:
+ * - `server.start {"dataDir", "port"}` answers `{"result": {url, token, serverId}}`; a server that exists but whose
+ *   listener is closed or dead (iOS closes sockets while the app is suspended) gets a new listener, same port if free;
+ * - `server.stop {}` closes the listener and its threads (idempotent); the loaded extensions stay, so the next start
+ *   is quick;
+ * - `server.status {}` answers at once, never waiting for an install: `{"result": {"running", "listening", "busy",
+ *   "phase", "extension", "url", "version", "runtime"}}`.
  */
 object IosServer {
     private const val TAG = "IosServer"
@@ -26,8 +32,8 @@ object IosServer {
     @Synchronized
     fun start(json: String): String {
         val running = server
-        if (running != null) return answer(running)
         return try {
+            if (running != null) return answer(if (running.isListening) running else running.rebind())
             val args = JSONObject(json)
             val config = ServerConfig(
                 host = "127.0.0.1",
@@ -49,6 +55,30 @@ object IosServer {
                 JSONObject().put("code", "failed").put("message", t.message ?: t.javaClass.simpleName),
             ).toString()
         }
+    }
+
+    @JvmStatic
+    @Synchronized
+    fun stop(@Suppress("UNUSED_PARAMETER") json: String): String {
+        server?.stopListener()
+        return JSONObject().put("result", JSONObject().put("stopped", true)).toString()
+    }
+
+    /** Not synchronized: a status call during a long start or install must not wait behind it. */
+    @JvmStatic
+    fun status(@Suppress("UNUSED_PARAMETER") json: String): String {
+        val s = server
+        val activity = s?.engine?.currentActivity()
+        val result = JSONObject()
+            .put("running", s != null)
+            .put("listening", s?.isListening == true)
+            .put("busy", activity != null)
+            .put("phase", activity?.phase ?: JSONObject.NULL)
+            .put("extension", activity?.extension ?: JSONObject.NULL)
+            .put("url", if (s != null) "http://127.0.0.1:${s.port}" else JSONObject.NULL)
+            .put("version", YorinServer.VERSION)
+            .put("runtime", YorinServer.RUNTIME ?: JSONObject.NULL)
+        return JSONObject().put("result", result).toString()
     }
 
     private fun answer(s: YorinServer): String = JSONObject()

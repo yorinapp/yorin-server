@@ -47,6 +47,8 @@ private class FakeLoader : PluginLoader {
     override fun load(file: File): LoadedPlugin {
         val text = file.readText()
         if (text.startsWith("BROKEN")) throw IllegalStateException("ClassNotFoundException: com.example.Missing")
+        if (text.startsWith("OOM")) throw OutOfMemoryError("Java heap space")
+        if (text.startsWith("DEEP")) throw StackOverflowError()
         if (text.startsWith("EMPTY")) return LoadedPlugin(object : BasePlugin() {}, emptyList(), false)
         loaded += file.name
         val plugin = object : BasePlugin() {}.also { it.filename = file.absolutePath }
@@ -282,6 +284,68 @@ class EngineTest {
         assertTrue(ext.error!!.contains("ClassNotFoundException"))
         assertTrue(e.addons().isEmpty())
         assertEquals(ext.error, e.repos(false).single().extensions.single().error)
+    }
+
+    @Test
+    fun outOfMemoryWhileLoadingFailsThatExtensionOnlyAndTheEngineKeepsServing() = runBlocking {
+        fetcher.files["https://repo.test/Fake.cs3"] = "OOM".toByteArray()
+        val e = engine()
+        e.addRepo(repoUrl)
+        val ext = e.install(repoUrl, "FakeProvider")
+        assertEquals(Engine.TOO_LARGE, ext.error)
+        assertTrue(e.addons().isEmpty())
+        // The engine still installs the next one.
+        fetcher.files["https://repo.test/Fake.cs3"] = "PLUGIN-2".toByteArray()
+        fetcher.texts["https://repo.test/plugins.json"] = pluginList(version = 2)
+        val again = e.update(repoUrl, "FakeProvider")
+        assertNull(again.error)
+        assertEquals(1, e.addons().size)
+        assertNull(e.currentActivity())
+    }
+
+    @Test
+    fun reinstallingTheSameVersionWithAMatchingHashDoesNotDownloadAgain() = runBlocking {
+        val bytes = "PLUGIN-1".toByteArray()
+        val hash = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+        fetcher.texts["https://repo.test/plugins.json"] = pluginList(version = 1, hash = hash)
+        val e = engine()
+        e.addRepo(repoUrl)
+        e.install(repoUrl, "FakeProvider")
+        e.install(repoUrl, "FakeProvider")
+        assertEquals(1, fetcher.requested.count { it.endsWith("Fake.cs3") })
+        assertEquals(1, e.addons().size)
+    }
+
+    @Test
+    fun theStatusNamesThePhaseOfAnInstallInProgress() = runBlocking {
+        val inDownload = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val release = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val slow = object : Fetcher by fetcher {
+            override suspend fun download(url: String, dest: File, maxBytes: Long): String {
+                inDownload.complete(Unit)
+                release.await()
+                return fetcher.download(url, dest, maxBytes)
+            }
+        }
+        val e = Engine(StateStore(File(dir, "state.json")), slow, loader, File(dir, "extensions"), { now }).also { it.start() }
+        e.addRepo(repoUrl)
+        assertNull(e.currentActivity())
+        val install = async { e.install(repoUrl, "FakeProvider") }
+        inDownload.await()
+        val busy = e.currentActivity()!!
+        assertEquals("downloading", busy.phase)
+        assertEquals("FakeProvider", busy.extension)
+        release.complete(Unit)
+        install.await()
+        assertNull(e.currentActivity())
+    }
+
+    @Test
+    fun stackOverflowWhileLoadingIsReportedToo() = runBlocking {
+        fetcher.files["https://repo.test/Fake.cs3"] = "DEEP".toByteArray()
+        val e = engine()
+        e.addRepo(repoUrl)
+        assertEquals(Engine.TOO_DEEP, e.install(repoUrl, "FakeProvider").error)
     }
 
     @Test
