@@ -86,6 +86,8 @@ class EngineBackgroundLoadTest {
         first.start()
         first.addRepo(repoUrl)
         for (name in listOf("Big", "Cached", "Small")) first.install(repoUrl, name)
+        // As installed by an engine before the index: each is loaded once at start to index it.
+        File(dir, Engine.INDEX_FILE).delete()
     }
 
     @Test
@@ -94,10 +96,11 @@ class EngineBackgroundLoadTest {
         val loader = Loader().also { it.converts += setOf("Big", "Small") }
         val e = engine(loader)
         e.start(inBackground = true)
-        // Everything is listed at once; asking for the last one waits for the whole queue.
+        // Everything is listed at once.
         assertEquals(setOf("Big", "Cached", "Small"), e.addons().map { it.internalName }.toSet())
-        assertNotNull(e.addon("Big"))
+        e.awaitIndexed()
         assertEquals(listOf("Cached", "Small", "Big"), loader.order.toList())
+        assertNotNull(e.addon("Big"))
     }
 
     @Test

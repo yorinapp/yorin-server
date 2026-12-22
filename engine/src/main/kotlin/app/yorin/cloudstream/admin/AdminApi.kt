@@ -9,6 +9,7 @@ data class AdminReply(val status: Int, val body: String)
 /**
  * The admin half of Bridge interface v1. Paths are relative to `/<token>/`.
  * `GET status`, `GET|POST|DELETE repos`, `POST extensions/install|update`, `DELETE extensions/<internalName>`,
+ * `GET|POST extensions/<internalName>/settings` (`{"useForOtherTitles": true|false|null}`, null for the default),
  * `GET addons`.
  */
 class AdminApi(
@@ -56,6 +57,7 @@ class AdminApi(
                     val name = node.text("internalName") ?: throw ApiException(400, "missing internalName")
                     ok(if (segments[1] == "install") service.install(repoUrl, name) else service.update(repoUrl, name))
                 }
+            segments.size == 3 && segments[2] == "settings" -> settings(method, segments[1], body)
             segments.size == 2 -> only(method, "DELETE") {
                 if (service.uninstall(segments[1])) ok(mapOf("removed" to true)) else error(404, "not installed")
             }
@@ -63,14 +65,33 @@ class AdminApi(
         }
     }
 
-    private suspend fun addons(): List<Map<String, String>> {
+    private suspend fun settings(method: String, internalName: String, body: String?): AdminReply {
+        val view = when (method) {
+            "GET" -> service.extensionSettings(internalName)
+            "POST" -> {
+                val node = readBody(body)
+                val field = node.get("useForOtherTitles") ?: throw ApiException(400, "missing useForOtherTitles")
+                val value = when {
+                    field.isNull -> null
+                    field.isBoolean -> field.booleanValue()
+                    else -> throw ApiException(400, "useForOtherTitles must be true, false or null")
+                }
+                service.updateExtensionSettings(internalName, value)
+            }
+            else -> return error(405, "method not allowed")
+        }
+        return view?.let { ok(it) } ?: error(404, "not installed")
+    }
+
+    private suspend fun addons(): List<Map<String, Any>> {
         val base = baseUrl().trimEnd('/')
         return service.addons().map {
-            mapOf(
-                "internalName" to it.internalName,
-                "name" to it.name,
-                "manifestUrl" to "$base/x/${it.internalName}/manifest.json",
-            )
+            buildMap {
+                put("internalName", it.internalName)
+                put("name", it.name)
+                put("manifestUrl", "$base/x/${it.internalName}/manifest.json")
+                it.useForOtherTitles?.let { use -> put("useForOtherTitles", use) }
+            }
         }
     }
 

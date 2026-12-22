@@ -48,7 +48,13 @@ data class InstalledExtension(
     val plugin: SitePlugin,
 )
 
+/** What the user set for an installed extension; null fields are the defaults. Kept across updates and reinstalls. */
+data class ExtensionSettings(
+    val useForOtherTitles: Boolean? = null,
+)
+
 data class CompanionState(
     val repos: List<StoredRepo> = emptyList(),
     val installed: List<InstalledExtension> = emptyList(),
+    val extensionSettings: Map<String, ExtensionSettings> = emptyMap(),
 )

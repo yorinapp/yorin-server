@@ -35,18 +35,27 @@ class Router(
         if (method != "GET") return HttpReply(405, """{"error":"method not allowed"}""")
         val internalName = path.substringBefore('/')
         val resource = path.substringAfter('/', "")
-        val addon = service.addon(internalName) ?: return notFound()
-
-        if (resource == "manifest.json") return json(AddonResponse.ok(addon.manifest()))
+        if (resource == "manifest.json") {
+            val manifest = service.manifest(internalName) ?: return notFound()
+            return json(AddonResponse.ok(manifest))
+        }
         val match = RESOURCE.matchEntire(resource) ?: return notFound()
         val (kind, type, id, extraPart) = match.destructured
-        return when (kind) {
-            "catalog" -> json(addon.catalog(type, id, parseExtra(extraPart, query)))
-            "meta" -> json(addon.meta(type, id))
-            "stream" -> json(addon.streams(type, id))
-            "subtitles" -> json(addon.subtitles(type, id))
-            else -> notFound()
+        if (kind !in KINDS) return notFound()
+        // A regular title's id (IMDb, as the apps' search gives): the extension is searched for it.
+        if (kind == "stream" && id.startsWith("tt")) {
+            return service.otherTitleStreams(internalName, type, id)?.let { json(it) } ?: notFound()
         }
+        // The extension stays loaded while the call runs (an engine that loads on demand may unload it after).
+        val response = service.withAddon(internalName) { addon ->
+            when (kind) {
+                "catalog" -> addon.catalog(type, id, parseExtra(extraPart, query))
+                "meta" -> addon.meta(type, id)
+                "stream" -> addon.streams(type, id)
+                else -> addon.subtitles(type, id)
+            }
+        } ?: return notFound()
+        return json(response)
     }
 
     private fun json(response: AddonResponse) = HttpReply(response.status, mapper.writeValueAsString(response.body))
@@ -58,6 +67,7 @@ class Router(
 
     companion object {
         // catalog/<type>/<id>.json, catalog/<type>/<id>/<extra>.json, and the same for meta, stream, subtitles.
+        private val KINDS = setOf("catalog", "meta", "stream", "subtitles")
         private val RESOURCE = Regex("(catalog|meta|stream|subtitles)/([^/]+)/([^/]+?)(?:/(.*))?\\.json")
 
         /** `search=a b&skip=20` from the path's extra segment, or from the query string. */

@@ -12,8 +12,15 @@ import com.lagradost.cloudstream3.plugins.BasePlugin
 import com.lagradost.cloudstream3.plugins.Plugin
 import com.lagradost.cloudstream3.utils.AppUtils.parseJson
 import com.lagradost.cloudstream3.utils.extractorApis
+import com.fasterxml.jackson.databind.DeserializationContext
+import com.fasterxml.jackson.databind.deser.DeserializerCache
+import com.fasterxml.jackson.databind.ser.DefaultSerializerProvider
 import java.io.File
 import java.net.URLClassLoader
+import java.security.CodeSource
+import java.security.ProtectionDomain
+import java.security.cert.Certificate
+import java.util.jar.JarFile
 import java.util.concurrent.ConcurrentHashMap
 import java.util.zip.ZipFile
 
@@ -28,7 +35,7 @@ class JvmPluginLoader(
     private val converter: DexConverter,
 ) : PluginLoader {
 
-    private val loaders = ConcurrentHashMap<String, URLClassLoader>()
+    private val loaders = ConcurrentHashMap<String, PluginClassLoader>()
 
     private val byPath = ConcurrentHashMap<String, LoadedPlugin>()
 
@@ -59,7 +66,7 @@ class JvmPluginLoader(
         phase("converting")
         val jar = converter.jarFor(file)
         phase("loading")
-        val loader = URLClassLoader("cs3:${file.name}", arrayOf(jar.toURI().toURL()), javaClass.classLoader)
+        val loader = PluginClassLoader("cs3:${file.name}", jar, javaClass.classLoader)
         val instance = try {
             loader.loadClass(className).getDeclaredConstructor().newInstance() as? BasePlugin
                 ?: throw IllegalStateException("$className is not a CloudStream plugin")
@@ -103,7 +110,30 @@ class JvmPluginLoader(
             Log.w(TAG, "beforeUnload failed: ${t.message}")
         }
         unregister(loaded.plugin)
+        val classLoader = loaded.plugin.javaClass.classLoader
         loaded.plugin.filename?.let { loaders.remove(it)?.close() }
+        // Nothing global may keep the extension's classes, or its class loader (and every class it defined) stays.
+        if (classLoader != null && classLoader !== javaClass.classLoader) forgetClassesOf(classLoader)
+    }
+
+    /**
+     * Drops what CloudStream's shared objects hold of an unloaded extension's classes: its event observers, and the
+     * JSON mappers' caches of its types (bounded, but they would keep the class loader until pushed out).
+     */
+    private fun forgetClassesOf(classLoader: ClassLoader) {
+        for (event in listOf(MainActivity.afterPluginsLoadedEvent, MainActivity.mainPluginsLoadedEvent, MainActivity.afterRepositoryLoadedEvent)) {
+            runCatching { event.removeObserversOf(classLoader) }
+        }
+        for (mapper in listOfNotNull(runCatching { com.lagradost.cloudstream3.mapper }.getOrNull())) {
+            runCatching { mapper.typeFactory.clearCache() }
+            runCatching { (mapper.serializerProviderInstance as? DefaultSerializerProvider)?.flushCachedSerializers() }
+            runCatching { (mapper.serializerProvider as? DefaultSerializerProvider)?.flushCachedSerializers() }
+            runCatching {
+                val context = mapper.deserializationContext
+                val field = DeserializationContext::class.java.getDeclaredField("_cache").apply { isAccessible = true }
+                (field.get(context) as? DeserializerCache)?.flushCachedDeserializers()
+            }
+        }
     }
 
     private fun unregister(plugin: BasePlugin) {
@@ -119,5 +149,39 @@ class JvmPluginLoader(
 
     private companion object {
         const val TAG = "JvmPluginLoader"
+    }
+}
+
+/**
+ * The class loader of one extension. Its classes are defined with one shared [ProtectionDomain] that names no class
+ * loader: a thread an extension's code starts (a pool's worker, a Looper) keeps the protection domains of the code
+ * that started it for as long as it runs, and with URLClassLoader's own domains that kept the whole extension loaded
+ * after it was unloaded. Classes are read from the jar opened once; [close] closes it.
+ */
+internal class PluginClassLoader(name: String, jar: File, parent: ClassLoader) :
+    URLClassLoader(name, arrayOf(jar.toURI().toURL()), parent) {
+
+    private val jarFile = JarFile(jar)
+
+    override fun findClass(name: String): Class<*> {
+        val entry = jarFile.getJarEntry(name.replace('.', '/') + ".class") ?: throw ClassNotFoundException(name)
+        val bytes = jarFile.getInputStream(entry).use { it.readBytes() }
+        val pkg = name.substringBeforeLast('.', "")
+        if (pkg.isNotEmpty() && getDefinedPackage(pkg) == null) {
+            runCatching { definePackage(pkg, null, null, null, null, null, null, null) }
+        }
+        return defineClass(name, bytes, 0, bytes.size, DOMAIN)
+    }
+
+    override fun close() {
+        try {
+            super.close()
+        } finally {
+            jarFile.close()
+        }
+    }
+
+    private companion object {
+        val DOMAIN = ProtectionDomain(CodeSource(null, null as Array<Certificate>?), null)
     }
 }

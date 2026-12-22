@@ -31,7 +31,8 @@ On start it prints the address (for `--host 0.0.0.0`, this computer's LAN addres
 ## HTTP
 
 - `GET /yorin.json`, no token: `serverId`, `name`, `version`, `apiVersion` (1), `engines` (each `id`, `status`, and
-  for CloudStream the number of loaded extensions, for Suwayomi the pinned version, `downloadBytes` and, while
+  for CloudStream `extensions` (the usable installed extensions), `loadedExtensions` (loaded right now) and
+  `maxLoadedExtensions`, for Suwayomi the pinned version, `downloadBytes` and, while
   downloading, `downloadedBytes`).
 - Everything else under `/<token>/` (a wrong token is a plain 404):
   - the CloudStream add-on's Bridge interface v1: `status`, `repos`, `extensions/install|update`, `addons`, and each
@@ -51,6 +52,43 @@ On start it prints the address (for `--host 0.0.0.0`, this computer's LAN addres
 - URLs the server hands out (each add-on's `manifestUrl`) use the Host the request came in on, so a server bound to
   a LAN address or `0.0.0.0` gives LAN clients URLs they can reach; without a usable Host header, the bind address
   (`127.0.0.1` for `0.0.0.0`).
+
+## CloudStream extensions load on demand
+
+The engine keeps an index of the installed extensions (`cloudstream/extensions-index.json`: each one's add-on
+manifest, providers and the extractors it registers), written the first time each one loads. At start it reads only
+the index, so `addons`, `repos` and every `manifest.json` answer without loading anything; installs from an older
+engine are indexed once, one at a time, at start (in the background on the iPhone). A `catalog`, `meta`, `stream` or
+`subtitles` request loads its extension (concurrent requests join one load), and at most `maxLoadedExtensions` stay
+loaded: one per 64 MB of maximum heap, at least 3, or `-Dyorin.maxLoadedExtensions=<n>`. The least recently used one
+is unloaded first, never one in use (a request, a link search still running); a request for another one waits while
+all are in use. When an extension's links need an extractor of an extension that is not loaded, that one loads for
+the call. `-Dyorin.eagerLoad=true` loads every installed extension at start and keeps them, as before.
+
+## CloudStream extensions for regular titles (IMDb ids)
+
+An extension can answer streams of regular titles, the ones the apps' search finds (Cinemeta/TMDB, ids `tt…` for a
+movie and `tt…:<season>:<episode>` for an episode). Each one has the setting `useForOtherTitles`, on by default for
+extensions that list Movie, TvSeries, Anime or AsianDrama and have a search, off for the others; what the user sets is
+kept in `state.json` (`extensionSettings`) across updates. When it is on, the manifest's `stream` resource takes `tt`
+ids too:
+
+```json
+"resources": ["catalog", "meta",
+  {"name": "stream", "types": ["movie", "series"], "idPrefixes": ["cs3:<internalName>:", "tt"]}, "subtitles"],
+"yorin": {"useForOtherTitles": true}
+```
+
+A `stream/<type>/tt….json` request gets the title's name and year from Cinemeta (cached a day), searches the extension
+for it (15 s), takes a result of the same family whose normalized name is the same (lower case, no diacritics or
+punctuation, "&" as "and", no leading "the") and whose year is within one (when both have one), loads it (15 s; for an
+episode, the episode by season and number) and answers its links as any stream request does (25/50 s, `"partial"`). No
+such result: `{"streams": []}`. The match (7 days) or the miss (1 day) is kept per extension version in
+`cloudstream/other-titles-cache.json`. At most 3 extensions (fewer when fewer may stay loaded) search at once; a
+request waits 40 s for its title to be found, then answers `{"streams": [], "partial": true}` while the search goes
+on. Settings: `GET|POST /<token>/extensions/<internalName>/settings` with `{"useForOtherTitles": true|false|null}`
+(null for the default), answered with `{"internalName", "useForOtherTitles", "useForOtherTitlesDefault"}`;
+`GET addons` and the repositories' extension entries carry `useForOtherTitles` too.
 
 ## Layout
 

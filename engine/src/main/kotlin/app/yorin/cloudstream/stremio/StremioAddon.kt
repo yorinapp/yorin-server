@@ -25,6 +25,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
@@ -384,6 +387,9 @@ class StremioAddon(
 
     private val linkJobs = ConcurrentHashMap<LinkKey, LinkJob>()
 
+    /** A loadLinks job still runs (it outlives the request that started it): the extension must stay loaded. */
+    val isBusy: Boolean get() = linkJobs.isNotEmpty()
+
     private suspend fun collect(target: Target.Links): LinkAnswer {
         linkCache[target.data]?.let { return LinkAnswer(it, partial = false) }
         var last: Throwable? = null
@@ -522,6 +528,60 @@ class StremioAddon(
         return SubtitleHelper.fromLanguageToThreeLetters(trimmed)
             ?: SubtitleHelper.fromLanguageToThreeLetters(trimmed.substringBefore(' '))
             ?: trimmed
+    }
+
+    // ---- regular titles (IMDb ids) -----------------------------------------------------------------------
+
+    /**
+     * Page one of every provider's search for [query], the providers in parallel, each within [timeoutMs]. A provider
+     * without search adds nothing; null when no provider answered (each failed or timed out).
+     */
+    suspend fun searchAll(query: String, timeoutMs: Long): List<SearchResponse>? = coroutineScope {
+        val answers = apis.map { api ->
+            async {
+                try {
+                    withTimeoutOrNull(timeoutMs) {
+                        io(minOf(api.searchTimeoutMs ?: timeoutMs, timeoutMs)) { api.search(query, 1) }?.items.orEmpty()
+                    }
+                } catch (_: TimeoutCancellationException) {
+                    null
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: NotImplementedError) {
+                    emptyList()
+                } catch (_: Throwable) {
+                    null
+                }
+            }
+        }.awaitAll()
+        if (answers.all { it == null }) null else answers.filterNotNull().flatten()
+    }
+
+    /** The title at [url] (cached a few minutes, as for meta), or null when it does not load in [timeoutMs]. */
+    suspend fun loadTitle(url: String, timeoutMs: Long): LoadResponse? = try {
+        withTimeoutOrNull(timeoutMs) { loadCached(url) }
+    } catch (e: TimeoutCancellationException) {
+        null
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Throwable) {
+        null
+    }
+
+    /**
+     * The `data` of episode [episode] of season [season] of [r] (an episode without a season counts as season 1, one
+     * without a number by its place in the list), subbed before dubbed. Null when there is no such episode.
+     */
+    fun episodeData(r: LoadResponse, season: Int, episode: Int): String? {
+        val refs = episodesOf(r)
+        val lists = refs.partition { !it.dub }.toList()
+        for (list in lists) {
+            list.forEachIndexed { index, ref ->
+                val e = ref.episode
+                if ((e.season ?: 1) == season && (e.episode ?: (index + 1)) == episode) return e.data
+            }
+        }
+        return null
     }
 
     // ---- helpers -----------------------------------------------------------------------------------------

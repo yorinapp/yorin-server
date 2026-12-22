@@ -163,7 +163,12 @@ class YorinServer(
                     put("id", ServerConfig.CLOUDSTREAM)
                     put("status", if (engine != null) "running" else "failed")
                     cloudStreamError?.let { put("error", it) }
-                    engine?.let { put("extensions", runBlocking { it.addons().size }) }
+                    engine?.let {
+                        put("extensions", runBlocking { it.addons().size })
+                        // Extensions load on demand: how many are loaded now, and how many may be at most.
+                        put("loadedExtensions", it.loadedCount())
+                        if (it.maxLoaded != Int.MAX_VALUE) put("maxLoadedExtensions", it.maxLoaded)
+                    }
                 })
             }
             if (mihon != null) add(mapOf("id" to ServerConfig.MIHON, "status" to "running"))

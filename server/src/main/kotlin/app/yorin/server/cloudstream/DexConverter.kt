@@ -12,7 +12,8 @@ class DexConverter(private val jarsDir: File) {
 
     class ConversionException(message: String) : Exception(message)
 
-    private fun jarOf(cs3: File): File {
+    /** Where the converted jar of [cs3] is cached. */
+    internal fun jarOf(cs3: File): File {
         val digest = MessageDigest.getInstance("SHA-256")
         cs3.inputStream().use { input ->
             val buffer = ByteArray(64 * 1024)

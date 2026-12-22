@@ -75,6 +75,12 @@ val example: Configuration by configurations.creating {
     isCanBeResolved = true
 }
 
+// A fictional CloudStream extension (src/fakePlugin) for the on-demand loading tests: compiled on its own, kept off
+// the test class path, and loaded from a jar by each test extension's own class loader.
+val fakePlugin: SourceSet by sourceSets.creating {
+    compileClasspath += sourceSets.main.get().compileClasspath
+}
+
 dependencies {
     implementation(project(":engine"))
     implementation(project(":android-compat"))
@@ -98,13 +104,16 @@ dependencies {
 tasks.test {
     val animeJar = exampleAnime
     val jar = example
-    inputs.files(animeJar, jar)
+    val fakePluginClasses = fakePlugin.output.classesDirs
+    inputs.files(animeJar, jar, fakePluginClasses)
+    dependsOn(fakePlugin.classesTaskName)
     // Opt-in tests read these; declared as inputs so a change re-runs them.
     inputs.property("realSuwayomiJar", providers.environmentVariable("YORIN_REAL_SUWAYOMI_JAR").orElse(""))
     inputs.property("realSuwayomiDir", providers.environmentVariable("YORIN_REAL_SUWAYOMI_DIR").orElse(""))
     doFirst {
         systemProperty("yorin.exampleAnime.jar", animeJar.singleFile.absolutePath)
         systemProperty("yorin.example.jar", jar.singleFile.absolutePath)
+        systemProperty("yorin.fakePlugin.classes", fakePluginClasses.asPath)
     }
 }
 

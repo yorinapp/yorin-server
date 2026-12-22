@@ -76,6 +76,13 @@ class DexPluginLoader(private val context: Context) : PluginLoader {
             Log.w(TAG, "beforeUnload failed: ${t.message}")
         }
         unregister(loaded.plugin)
+        // The engine unloads extensions it has not used for a while: their event observers must not keep them.
+        val classLoader = loaded.plugin.javaClass.classLoader
+        if (classLoader != null && classLoader !== javaClass.classLoader) {
+            for (event in listOf(MainActivity.afterPluginsLoadedEvent, MainActivity.mainPluginsLoadedEvent, MainActivity.afterRepositoryLoadedEvent)) {
+                runCatching { event.removeObserversOf(classLoader) }
+            }
+        }
     }
 
     private fun unregister(plugin: BasePlugin) {

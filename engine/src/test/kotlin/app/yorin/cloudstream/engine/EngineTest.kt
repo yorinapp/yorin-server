@@ -179,16 +179,32 @@ class EngineTest {
     }
 
     @Test
-    fun installedExtensionsAreLoadedAgainAfterARestart() = runBlocking {
+    fun installedExtensionsAreListedAfterARestartAndLoadWhenUsed() = runBlocking {
         val first = engine()
         first.addRepo(repoUrl)
         first.install(repoUrl, "FakeProvider")
 
         val second = engine()
-        assertEquals(2, loader.loaded.size)
+        // The index lists it; nothing loads until a request needs it.
+        assertEquals(1, loader.loaded.size)
         assertEquals(listOf("FakeProvider"), second.addons().map { it.internalName })
         val ext = second.repos(false).single().extensions.single()
         assertEquals(1, ext.installedVersion)
+        assertNotNull(second.addon("FakeProvider"))
+        assertEquals(2, loader.loaded.size)
+    }
+
+    @Test
+    fun withoutAnIndexInstalledExtensionsAreLoadedAgainAfterARestart() = runBlocking {
+        val first = engine()
+        first.addRepo(repoUrl)
+        first.install(repoUrl, "FakeProvider")
+        File(dir, Engine.INDEX_FILE).delete()
+
+        val second = engine()
+        assertEquals(2, loader.loaded.size)
+        assertEquals(listOf("FakeProvider"), second.addons().map { it.internalName })
+        assertTrue(File(dir, Engine.INDEX_FILE).isFile)
     }
 
     @Test

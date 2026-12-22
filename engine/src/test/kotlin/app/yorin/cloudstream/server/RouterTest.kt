@@ -69,7 +69,7 @@ class RouterTest {
         assertTrue(ext["error"].isNull)
         assertEquals(listOf("Movie"), ext["tvTypes"].map { it.asText() })
         assertEquals(
-            setOf("internalName", "name", "version", "installedVersion", "tvTypes", "language", "iconUrl", "description", "status", "hasSettings", "error"),
+            setOf("internalName", "name", "version", "installedVersion", "tvTypes", "language", "iconUrl", "description", "status", "hasSettings", "error", "useForOtherTitles"),
             ext.fieldNames().asSequence().toSet(),
         )
         assertEquals(setOf("url", "name", "description", "extensions"), repo.fieldNames().asSequence().toSet())

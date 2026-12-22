@@ -1,5 +1,5 @@
 // Derived from recloudstream/cloudstream (GPL-3.0), commit 2c2029a1a7, app/src/main/java/com/lagradost/cloudstream3/utils/Event.kt
-// Unchanged.
+// Yorin adds removeObserversOf, so an unloaded extension's observers do not keep its classes.
 package com.lagradost.cloudstream3.utils
 
 class Event<T> {
@@ -25,6 +25,11 @@ class Event<T> {
                 observer(value)
         }
     }
+
+    /** Removes the observers whose class [loader] defined (an extension being unloaded). */
+    fun removeObserversOf(loader: ClassLoader) {
+        synchronized(observers) { observers.removeAll { it.javaClass.classLoader === loader } }
+    }
 }
 
 class EmptyEvent {
@@ -49,5 +54,10 @@ class EmptyEvent {
             for (observer in observers)
                 observer.run()
         }
+    }
+
+    /** Removes the observers whose class [loader] defined (an extension being unloaded). */
+    fun removeObserversOf(loader: ClassLoader) {
+        synchronized(observers) { observers.removeAll { it.javaClass.classLoader === loader } }
     }
 }
