@@ -24,6 +24,7 @@ jobs:
         run: ./gradlew -Pyorin.android=true :engine:test :android-addon:testDebugUnitTest :android-addon:example-extension:testDebugUnitTest
       - name: Write the keystore
         run: |
+          if [ -z "$YORIN_SIGNING_STORE_BASE64" ]; then echo "The release environment has no YORIN_SIGNING_STORE_BASE64" >&2; exit 1; fi
           echo "$YORIN_SIGNING_STORE_BASE64" | base64 -d > "$RUNNER_TEMP/yorin.keystore"
           echo "YORIN_SIGNING_STORE_FILE=$RUNNER_TEMP/yorin.keystore" >> "$GITHUB_ENV"
         env:
@@ -34,6 +35,15 @@ jobs:
           YORIN_SIGNING_STORE_PASSWORD: ${{ secrets.YORIN_SIGNING_STORE_PASSWORD }}
           YORIN_SIGNING_KEY_ALIAS: ${{ secrets.YORIN_SIGNING_KEY_ALIAS }}
           YORIN_SIGNING_KEY_PASSWORD: ${{ secrets.YORIN_SIGNING_KEY_PASSWORD }}
+      - name: Check the signature
+        run: |
+          apk=android-addon/build/outputs/apk/release/android-addon-release.apk
+          tools=$(printf '%s\n' "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$tools/apksigner" verify --print-certs "$apk" | head -3
+          digest=$("$tools/apksigner" verify --print-certs "$apk" | sed -n 's/^.*[Ss]igner.*certificate SHA-256 digest: //p' | head -1)
+          if [ "$digest" != "b6584c67cf96a6b794b9bf52ba297c5b0b6376a2bdd0924157ed5fe067d0e2ab" ]; then
+            echo "The add-on is signed with ${digest:-no key}, not Yorin's release key; the app would refuse it" >&2; exit 1
+          fi
       - name: Name the asset
         run: |
           suffix=""; if [ "${{ inputs.nightly }}" = "true" ]; then suffix="-Nightly"; fi

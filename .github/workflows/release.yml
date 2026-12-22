@@ -115,6 +115,10 @@ jobs:
           apk=android-addon/build/outputs/apk/release/android-addon-release.apk
           tools=$(printf '%s\n' "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
           "$tools/apksigner" verify --print-certs "$apk" | head -3
+          digest=$("$tools/apksigner" verify --print-certs "$apk" | sed -n 's/^.*[Ss]igner.*certificate SHA-256 digest: //p' | head -1)
+          if [ "$digest" != "b6584c67cf96a6b794b9bf52ba297c5b0b6376a2bdd0924157ed5fe067d0e2ab" ]; then
+            echo "The add-on is signed with ${digest:-no key}, not Yorin's release key; the app would refuse it" >&2; exit 1
+          fi
           cp "$apk" Yorin-CloudStream.apk
       - uses: actions/upload-artifact@v4
         with:
