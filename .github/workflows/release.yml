@@ -6,7 +6,7 @@ name: release
 
 on:
   push:
-    tags: ["v*"]
+    tags: ["v*", "!v*-addon*"]  # v…-addon… tags only build the add-on (release-android-addon.yml)
   workflow_dispatch:
 
 permissions:
