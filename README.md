@@ -90,6 +90,20 @@ on. Settings: `GET|POST /<token>/extensions/<internalName>/settings` with `{"use
 (null for the default), answered with `{"internalName", "useForOtherTitles", "useForOtherTitlesDefault"}`;
 `GET addons` and the repositories' extension entries carry `useForOtherTitles` too.
 
+## Kotatsu, Shosetsu and IReader extensions, and novels
+
+Besides Mihon and Aniyomi extensions, the extension host (`mihon/call`) takes three more formats, through Yorin's own
+hosts (`source-hosts/`): Kotatsu parser files (a JAR, or an APK or dexed JAR, converted first), Shosetsu repositories
+(Lua scripts) and IReader extensions. `hosted.repo` reads a repository, `hosted.install` adds a file or an entry, and
+`hosted.notLoaded` names what did not load and why; each one is then an extension of the host (`kotatsu:<file>`,
+`shosetsu:<id>`, the IReader package) whose sources answer the usual manga calls. Kotatsu parsers are manga sources
+with a settings screen (their domain and the like) and may run JavaScript (Rhino, interpreted, sandboxed, 20 s);
+Shosetsu and IReader sources are novel sources, read chapter by chapter with `pageText`. Mihon-style novel sources
+(Tsundoku) are listed with `"novel": true`. `cookies` and `userAgent` take what an app's WebView step got, and an error
+after a failed HTTP answer carries its status, key headers, the first 2 KB and whether Cloudflare answered. For
+example, a Shosetsu repository at `https://novels.example.test/index.json` lists its scripts with `hosted.repo`, and
+`hosted.install` of one adds its source, ready for `popular`, `search` and `pageText`.
+
 ## Layout
 
 - `engine/` - the CloudStream engine shared by the server and the Android add-on (repositories, installed state,
