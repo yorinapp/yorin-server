@@ -67,6 +67,9 @@ class HostedSources(
 ) {
     private val root = File(dataDir, "hosted")
     private val json = Json { ignoreUnknownKeys = true }
+    private val kotatsuJs = KotatsuJs()
+    // Files dexed for Android before 7.0 call D8's interface companions (`Interface$-CC`), which the JVM host lacks.
+    private val extensionParent: ClassLoader = DesugarCompanions(hostLoader)
 
     /** One hosted extension as the host lists it. */
     class Loaded(
@@ -209,8 +212,10 @@ class HostedSources(
             locales = listOf(Locale.getDefault(), Locale.ENGLISH).distinct(),
             // The parser asks by its name; the screen keeps values by source id (SourceIds' rule).
             setting = { name, key -> settings.value(SourceIds.of(KotatsuHost.FORMAT, name), key) },
+            // No WebView here: Rhino, interpreted, answers as WebView.evaluateJavascript does.
+            evaluateJs = { script -> kotatsuJs.evaluate(script) },
         )
-        val result = KotatsuHost.loadJar(jar, environment, hostLoader)
+        val result = KotatsuHost.loadJar(jar, environment, extensionParent)
         warnings += result.notLoaded.map { "$stem: ${it.name}: ${it.reason}" }
         val sources = result.sources.map { HostedCatalogue(it, network.client, headers(), settings) }
         val loader = result.sources.firstOrNull()?.javaClass?.classLoader as? Closeable
@@ -232,7 +237,7 @@ class HostedSources(
     private fun loadIReader(file: File, warnings: MutableList<String>): Attempt {
         val meta = readMeta(file)
         val jar = if (file.extension == "apk") converted(file, File(root, "ireader/converted/${file.nameWithoutExtension}.jar")) else file
-        val loader = ExtensionClassLoader(jar, hostLoader, hostPrefixes = listOf("ireader.core."))
+        val loader = ExtensionClassLoader(jar, extensionParent, hostPrefixes = listOf("ireader.core."))
         val classes = meta.sourceClasses.ifEmpty { sourceClassesIn(loader) }
         if (classes.isEmpty()) {
             loader.close()

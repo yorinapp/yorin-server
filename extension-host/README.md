@@ -16,6 +16,11 @@ The extension host for Mihon (manga) and Aniyomi (anime) extensions, shared by Y
   `hosted.notLoaded`; then extensions of the host (`kotatsu:<file>`, `shosetsu:<id>`, the IReader package) with a
   `format`, Kotatsu parsers as manga sources with a settings screen, Shosetsu and IReader sources as novel sources.
   A Kotatsu or IReader file with dex code is converted with dex2jar first; a plain JAR loads as is.
+  A file dexed for Android before 7.0 calls D8's interface companions (`Interface$-CC`); the host writes them from
+  its own interfaces (`hosted/DesugarCompanions`). Kotatsu's `evaluateJs` runs on Rhino, interpreted
+  (`hosted/KotatsuJs`): a fresh scope per call with `window`, `atob`, `btoa` and a silent `console`, no Java, network
+  or files, stopped after 20 s; it answers as `WebView.evaluateJavascript` does (the last value as JSON, null for
+  `undefined`, an error or a timeout).
 - **Network pass-through.** `cookies` `{url, set?}` and `userAgent` `{set?}` take what an app's WebView step got; an
   error after a failed HTTP answer carries `http` `{status, url, headers, snippet (≤ 2 KB), cloudflare}`
   (`HttpFailures`).
