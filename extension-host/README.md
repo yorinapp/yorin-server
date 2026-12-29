@@ -9,6 +9,16 @@ The extension host for Mihon (manga) and Aniyomi (anime) extensions, shared by Y
   answers in the class comment, anime forms in `AnimeJson`). Answers are `{"result": ...}` or
   `{"error": {"code", "message"}}`; source ids are strings. `repo`, `installed` and `sources` say each one's `family`
   (`manga` or `anime`).
+- **Novels and step 4 formats** (yorinapp/yorin `docs/sources-everywhere.md`). Tsundoku sources (`isNovelSource`
+  with `fetchPageText`, `NovelSources`) are listed with `"novel": true` and read with `pageText` `{source, page}`;
+  one without `fetchPageText` is left out and named in the extension's `notLoaded`. Kotatsu parser files, Shosetsu
+  repositories and IReader extensions (`hosted/HostedSources`, on `source-hosts/`): `hosted.repo`, `hosted.install`,
+  `hosted.notLoaded`; then extensions of the host (`kotatsu:<file>`, `shosetsu:<id>`, the IReader package) with a
+  `format`, Kotatsu parsers as manga sources with a settings screen, Shosetsu and IReader sources as novel sources.
+  A Kotatsu or IReader file with dex code is converted with dex2jar first; a plain JAR loads as is.
+- **Network pass-through.** `cookies` `{url, set?}` and `userAgent` `{set?}` take what an app's WebView step got; an
+  error after a failed HTTP answer carries `http` `{status, url, headers, snippet (≤ 2 KB), cloudflare}`
+  (`HttpFailures`).
 - **Aniyomi extensions.** An APK is Aniyomi's when it declares the feature `tachiyomi.animeextension`; its metadata
   are `tachiyomi.animeextension.class|nsfw` and `aniyomix.name|extensionLib|contentWarning` (the lib an integer, else
   the version name's first part). Libs 14, 16 and 17 run, as in Aniyomi. In a repository listing, an extension is

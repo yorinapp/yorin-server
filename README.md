@@ -101,6 +101,10 @@ on. Settings: `GET|POST /<token>/extensions/<internalName>/settings` with `{"use
 - `android-standins/` - stand-ins for `android.*` and `androidx.preference` (Context, SharedPreferences, Log,
   Base64, Uri, preference screens, ...; UI and WebView fail with a clear message), shared by both kinds of
   extensions. Java 17 bytecode.
+- `source-hosts/` - Yorin's own hosts for Kotatsu parser files, Shosetsu Lua extensions and IReader extensions (the same
+  code as yorinapp/yorin `apps/android/source-hosts`; no Kotatsu, Shosetsu or IReader code). `extension-host/` puts
+  them behind `mihon/call` (`hosted.repo`, `hosted.install`, then the usual manga calls and, for novels, `pageText`),
+  with Tsundoku novel sources (`"novel": true`), `cookies`, `userAgent` and an `http` part in errors.
 - `extension-host/` - the extension host for Mihon and Aniyomi extensions, shared with the iPhone runtime: repository
   indexes, the signer check, dex2jar, class loading and `call(method, json)`; Mihon's source API and network helpers,
   and Aniyomi's source API. Java 17 bytecode.

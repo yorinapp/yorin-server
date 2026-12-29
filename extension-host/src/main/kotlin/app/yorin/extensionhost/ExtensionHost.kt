@@ -1,6 +1,10 @@
 package app.yorin.extensionhost
 
 import android.app.Application
+import app.yorin.extensionhost.hosted.HostedImages
+import app.yorin.extensionhost.hosted.HostedNovelCatalogue
+import app.yorin.extensionhost.hosted.HostedSettingsSource
+import app.yorin.extensionhost.hosted.HostedSources
 import app.yorin.server.android.JvmContext
 import eu.kanade.tachiyomi.animesource.AnimeCatalogueSource
 import eu.kanade.tachiyomi.animesource.AnimeSource
@@ -36,6 +40,8 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import okhttp3.Cookie
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.io.File
 import java.io.IOException
 import java.net.URLClassLoader
@@ -73,6 +79,27 @@ import java.util.Base64
  *
  * `repo` and `installed` say each extension's `family` (`manga` or `anime`), `sources` each source's.
  *
+ * Novels (yorinapp/yorin docs/sources-everywhere.md, contracts/source-shims/README.md):
+ * - Tsundoku sources (Mihon extensions whose sources have `isNovelSource` and `fetchPageText`, [NovelSources]) are
+ *   listed by `sources` with `"novel": true`; one that says it is a novel source but has no `fetchPageText` is left out
+ *   (`installed` lists it under the extension's `notLoaded`). `pageText` `{source, page: {index, url, imageUrl}}`:
+ *   `{text}`, the page's text as the source answers it (HTML or plain text).
+ * - Kotatsu parser files, Shosetsu Lua extensions and IReader extensions ([HostedSources], the `source-hosts`
+ *   module): `hosted.repo` and `hosted.install` read their repositories and install them; they are then extensions of
+ *   this host (`installed`, `uninstall`, with a `format`), Kotatsu parsers manga sources answering the manga calls
+ *   (and `preferences`: domain, user agent, show suspicious), Shosetsu and IReader sources novel sources as Tsundoku's
+ *   (`popular`, `search`, `details`, `chapters`, `pages`, `pageText`). `hosted.notLoaded` `{}`: the files that did not
+ *   load, each with its reason in words.
+ *
+ * The network, as the apps' resilience steps need it:
+ * - `cookies` `{url, set?}`: the cookies the host sends to [url], after saving `set` (a `Cookie` header's
+ *   `name=value; …`, or `[{name, value, domain?, path?, expiresAt?, secure?, httpOnly?}]`): the apps hand over what
+ *   their WebView's Cloudflare step got. `{cookies: [{name, value, domain, path, expiresAt}]}`.
+ * - `userAgent` `{set?}`: the user agent the host's client sends, after setting it (empty: back to the default);
+ *   a Cloudflare clearance holds only for the user agent that got it. `{userAgent}`.
+ * - An `error` answer after a failed HTTP answer has `http`: `{status, url, headers (server, content-type, location,
+ *   retry-after, cf-*, …; cookie values left out), snippet (at most 2 KB of the body), cloudflare}` ([HttpFailures]).
+ *
  * Source ids are strings (they exceed 2^53). The host keeps APKs, converted jars and preferences under [dataDir],
  * and with [persistCookies] the extensions' persistent cookies in `<dataDir>/cookies.json` (Yorin Server; the iPhone
  * runtime keeps them in memory).
@@ -90,7 +117,13 @@ class ExtensionHost @JvmOverloads constructor(
         explicitNulls = false
     }
     private val application = Application().also { it.attach(JvmContext(File(dataDir, "android"))) }
-    val network = NetworkHelper(http, { userAgent }, if (persistCookies) File(dataDir, "cookies.json") else null)
+    /** The `userAgent` call's value, else the host's default. */
+    @Volatile
+    private var userAgentOverride: String? = null
+    val network = NetworkHelper(http, { userAgentOverride ?: userAgent }, if (persistCookies) File(dataDir, "cookies.json") else null)
+
+    /** Kotatsu, Shosetsu and IReader extensions (`hosted.*`). */
+    private val hosted = HostedSources(dataDir, network, converter)
 
     private val apksDir = File(dataDir, "apks")
     private val jarsDir = File(dataDir, "jars")
@@ -115,37 +148,83 @@ class ExtensionHost @JvmOverloads constructor(
 
     /** Runs [method] with the JSON object [args]; never throws. */
     fun call(method: String, args: String): String {
+        val started = System.nanoTime()
         val answer = try {
             val obj = if (args.isBlank()) JsonObject(emptyMap()) else json.parseToJsonElement(args) as? JsonObject
                 ?: throw HostException("badRequest", "arguments must be a JSON object")
             buildJsonObject { put("result", dispatch(method, obj)) }
         } catch (e: HostException) {
-            error(e.code, e.message)
+            error(e.code, e.message, failure(e, started, null))
         } catch (e: HttpException) {
-            error("http", "HTTP ${e.code}")
+            error("http", "HTTP ${e.code}", failure(e, started, e.code))
         } catch (e: IOException) {
-            error("network", e.message ?: e.javaClass.simpleName)
+            error("network", e.message ?: e.javaClass.simpleName, failure(e, started, null))
         } catch (e: kotlinx.serialization.SerializationException) {
             error("badRequest", e.message)
         } catch (e: Throwable) {
-            error("failed", "${e.javaClass.simpleName}: ${e.message}")
+            error("failed", "${e.javaClass.simpleName}: ${e.message}", failure(e, started, null))
         }
         return answer.toString()
     }
 
-    private fun error(code: String, message: String?) = buildJsonObject {
+    /**
+     * The failed HTTP answer behind [e], if one was recorded during this call: the status [e] names (an
+     * [HttpException]'s code, "HTTP 403" in a message), else the newest when [e] is about HTTP at all.
+     */
+    private fun failure(e: Throwable, started: Long, status: Int?): HttpFailures.Failure? {
+        val named = status ?: HttpFailures.statusIn(e)
+        val cloudflare = generateSequence(e) { it.cause }.any { it.message.orEmpty().contains("Cloudflare") }
+        if (named == null && !cloudflare) return null
+        return HttpFailures.since(started, named)?.takeIf { named == null || it.status == named }
+    }
+
+    private fun error(code: String, message: String?, failure: HttpFailures.Failure? = null) = buildJsonObject {
         put("error", buildJsonObject {
             put("code", code)
             put("message", message ?: code)
+            failure?.let { put("http", HttpFailures.json(it)) }
         })
     }
 
     private fun dispatch(method: String, args: JsonObject): JsonElement = when (method) {
         "repo" -> repo(args.string("url"))
         "install" -> install(args)
-        "installed" -> synchronized(this) { start(); JsonArray(loaded.values.map(::extensionJson)) }
-        "uninstall" -> uninstall(args.string("pkgName"))
-        "sources" -> synchronized(this) { start(); JsonArray(loaded.values.flatMap(::sourcesJson)) }
+        "installed" -> synchronized(this) {
+            start()
+            JsonArray(loaded.values.map(::extensionJson) + hosted.installed().map(hosted::extension))
+        }
+        "uninstall" -> args.string("pkgName").let { pkg ->
+            if (hosted.owns(pkg)) {
+                if (!hosted.uninstall(pkg)) throw HostException("notInstalled", "$pkg is not installed")
+                JsonPrimitive(true)
+            } else {
+                uninstall(pkg)
+            }
+        }
+        "sources" -> synchronized(this) {
+            start()
+            JsonArray(loaded.values.flatMap(::sourcesJson) + hosted.installed().flatMap { l -> l.sources.map { hosted.source(it, l.pkgName) } })
+        }
+        "hosted.repo", "hosted.install" -> hosted.call(method, args)
+        "hosted.notLoaded" -> JsonArray(hosted.notLoaded().map(hosted::failure))
+        "pageText" -> {
+            val source = source(args)
+            val p = args.obj("page")
+            val page = Page(
+                index = (p["index"] as? JsonPrimitive)?.content?.toIntOrNull() ?: 0,
+                url = p.stringOrNull("url").orEmpty(),
+                imageUrl = p.stringOrNull("imageUrl"),
+            )
+            if (NovelSources.classify(source).route != NovelSources.Route.Novels) {
+                throw HostException("unsupported", NovelSources.NO_READER)
+            }
+            buildJsonObject { put("text", NovelSources.pageText(source, page)) }
+        }
+        "cookies" -> cookies(args)
+        "userAgent" -> {
+            (args["set"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()?.let { userAgentOverride = it.ifEmpty { null } }
+            buildJsonObject { put("userAgent", network.defaultUserAgentProvider()) }
+        }
         "popular" -> mangasPage(args) { source, page -> source.getPopularManga(page) }
         "latest" -> mangasPage(args) { source, page ->
             if (!source.supportsLatest) throw HostException("unsupported", "${source.name} has no latest updates")
@@ -449,23 +528,28 @@ class ExtensionHost @JvmOverloads constructor(
 
     // Sources
 
+    private fun sourceId(args: JsonObject): String =
+        (args["source"] ?: args["sourceId"])?.let { (it as? JsonPrimitive)?.content } ?: throw HostException("badRequest", "missing source")
+
     private fun source(args: JsonObject): Source {
-        val id = args["source"]?.let { (it as? JsonPrimitive)?.content } ?: throw HostException("badRequest", "missing source")
+        val id = sourceId(args)
         synchronized(this) {
             start()
             return loaded.values.firstNotNullOfOrNull { l -> l.sources.firstOrNull { it.id.toString() == id } }
+                ?: hosted.installed().firstNotNullOfOrNull { l -> l.sources.firstOrNull { it.id.toString() == id } }
                 ?: throw HostException("unknownSource", "no source $id")
         }
     }
 
     /** A manga or anime source by id. */
     private fun anySource(args: JsonObject): Any {
-        val id = args["source"]?.let { (it as? JsonPrimitive)?.content } ?: throw HostException("badRequest", "missing source")
+        val id = sourceId(args)
         synchronized(this) {
             start()
             return loaded.values.firstNotNullOfOrNull { l ->
                 l.sources.firstOrNull { it.id.toString() == id } ?: l.animeSources.firstOrNull { it.id.toString() == id }
-            } ?: throw HostException("unknownSource", "no source $id")
+            } ?: hosted.installed().firstNotNullOfOrNull { l -> l.sources.firstOrNull { it.id.toString() == id } }
+                ?: throw HostException("unknownSource", "no source $id")
         }
     }
 
@@ -573,6 +657,7 @@ class ExtensionHost @JvmOverloads constructor(
     }
 
     private fun image(args: JsonObject): JsonElement {
+        (source(args) as? HostedImages)?.let { return hostedImage(it, args) }
         val source = source(args) as? HttpSource ?: throw HostException("unsupported", "not an HTTP source")
         val p = args.obj("page")
         val page = Page(
@@ -598,6 +683,10 @@ class ExtensionHost @JvmOverloads constructor(
      * address (some do), which a cover has not.
      */
     private fun cover(args: JsonObject): JsonElement {
+        (source(args) as? HostedImages)?.let { hostedSource ->
+            val url = args.string("url")
+            return runBlocking { download(hostedSource, url) }
+        }
         val source = source(args) as? HttpSource ?: throw HostException("unsupported", "not an HTTP source")
         val url = args.string("url")
         return runBlocking {
@@ -611,7 +700,71 @@ class ExtensionHost @JvmOverloads constructor(
         }
     }
 
+    /** A hosted source's page: its own image address when it has none yet, then the host's client with its headers. */
+    private fun hostedImage(source: HostedImages, args: JsonObject): JsonElement {
+        val p = args.obj("page")
+        val page = Page(
+            index = (p["index"] as? JsonPrimitive)?.content?.toIntOrNull() ?: 0,
+            url = p.stringOrNull("url").orEmpty(),
+            imageUrl = p.stringOrNull("imageUrl"),
+        )
+        return runBlocking { download(source, page.imageUrl ?: source.imageUrl(page)) }
+    }
+
+    private suspend fun download(source: HostedImages, url: String): JsonElement =
+        source.client.newCall(GET(url, source.headers)).awaitSuccess().use { response ->
+            buildJsonObject {
+                put("imageUrl", url)
+                put("contentType", response.header("Content-Type"))
+                put("data", Base64.getEncoder().encodeToString(response.body.bytes()))
+            }
+        }
+
+    private fun cookies(args: JsonObject): JsonElement {
+        val url = args.string("url").toHttpUrlOrNull() ?: throw HostException("badRequest", "that is not a web address")
+        when (val set = args["set"]) {
+            is JsonPrimitive -> if (set.isString) {
+                val cookies = set.content.split(';').mapNotNull { part ->
+                    val name = part.substringBefore('=').trim()
+                    if (name.isEmpty() || !part.contains('=')) null else Cookie.Builder().name(name).value(part.substringAfter('=').trim()).domain(url.host).path("/").build()
+                }
+                network.cookieJar.saveFromResponse(url, cookies)
+            }
+            is JsonArray -> network.cookieJar.saveFromResponse(
+                url,
+                set.mapNotNull { element ->
+                    val o = element as? JsonObject ?: return@mapNotNull null
+                    runCatching {
+                        Cookie.Builder().apply {
+                            name(o.string("name"))
+                            value(o.stringOrNull("value").orEmpty())
+                            val domain = o.stringOrNull("domain")?.removePrefix(".") ?: url.host
+                            if (o.stringOrNull("domain")?.startsWith(".") == true) domain(domain) else hostOnlyDomain(domain)
+                            path(o.stringOrNull("path") ?: "/")
+                            (o["expiresAt"] as? JsonPrimitive)?.content?.toLongOrNull()?.let { expiresAt(it) }
+                            if ((o["secure"] as? JsonPrimitive)?.content == "true") secure()
+                            if ((o["httpOnly"] as? JsonPrimitive)?.content == "true") httpOnly()
+                        }.build()
+                    }.getOrNull()
+                },
+            )
+            else -> Unit
+        }
+        return buildJsonObject {
+            put("cookies", JsonArray(network.cookieJar.get(url).map { c ->
+                buildJsonObject {
+                    put("name", c.name)
+                    put("value", c.value)
+                    put("domain", c.domain)
+                    put("path", c.path)
+                    put("expiresAt", c.expiresAt)
+                }
+            }))
+        }
+    }
+
     private fun preferences(args: JsonObject): JsonElement {
+        (anySource(args) as? HostedSettingsSource)?.let { return it.preferences(args["set"] as? JsonObject) }
         val screen = when (val source = anySource(args)) {
             is ConfigurableSource -> SourcePreferences.screen(application, source)
             is ConfigurableAnimeSource -> SourcePreferences.screen(application, source)
@@ -671,10 +824,22 @@ class ExtensionHost @JvmOverloads constructor(
         val langs = (l.sources.map { it.lang } + l.animeSources.map { it.lang }).toSet()
         put("lang", when (langs.size) { 0 -> ""; 1 -> langs.first(); else -> "all" })
         put("sources", JsonArray(sourcesJson(l)))
+        val notLoaded = l.sources.mapNotNull { s ->
+            NovelSources.classify(s).takeIf { it.route == NovelSources.Route.NotLoaded }?.let { s to it.reason }
+        }
+        if (notLoaded.isNotEmpty()) put("notLoaded", JsonArray(notLoaded.map { (s, reason) ->
+            buildJsonObject {
+                put("id", s.id.toString())
+                put("name", s.name)
+                put("reason", reason)
+            }
+        }))
     }
 
+    /** A Tsundoku source without a text reader is left out ([NovelSources]); the others are listed, novels flagged. */
     private fun sourcesJson(l: Loaded): List<JsonObject> =
-        l.sources.map { sourceJson(it, l.record) } + l.animeSources.map { AnimeJson.source(it, l.record.pkgName) }
+        l.sources.filter { NovelSources.classify(it).route != NovelSources.Route.NotLoaded }.map { sourceJson(it, l.record) } +
+            l.animeSources.map { AnimeJson.source(it, l.record.pkgName) }
 
     private fun sourceJson(source: Source, record: InstalledRecord) = buildJsonObject {
         put("id", source.id.toString())
@@ -684,6 +849,8 @@ class ExtensionHost @JvmOverloads constructor(
         put("pkgName", record.pkgName)
         put("family", ExtensionFamily.MANGA.code)
         put("configurable", source is ConfigurableSource)
+        // A Tsundoku source: its chapters are text, read with `pageText`, and the apps list it under Novels.
+        if (NovelSources.classify(source).route == NovelSources.Route.Novels) put("novel", true)
         if (source is HttpSource) {
             put("baseUrl", runCatching { source.baseUrl }.getOrNull())
             put("versionId", source.versionId)

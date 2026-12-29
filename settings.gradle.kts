@@ -34,7 +34,7 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "yorin-server"
-include(":android-standins", ":android-compat", ":engine", ":extension-host", ":server")
+include(":android-standins", ":android-compat", ":engine", ":source-hosts", ":extension-host", ":server")
 
 // The Android add-on (android-addon/, the APK `YorinCloudStream.apk`) needs the Android SDK, the server doesn't.
 // It is part of the build when an SDK is set (ANDROID_HOME or ANDROID_SDK_ROOT) or with -Pyorin.android=true, and

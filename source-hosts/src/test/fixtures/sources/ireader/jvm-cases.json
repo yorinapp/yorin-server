@@ -1,0 +1,68 @@
+{
+  "about": "The IReader adapter: IReader extensions run on the host's IReader API (ireader.core.*, Ktor on the app's OkHttp, Ksoup) and list under Novels (contracts/source-shims/README.md, IReader). Read with example-extension.json; the source is source/ExampleIReaderNovels.kt. `loader` is what the extension's source classes load as; `cases` run in order on the loaded source. `routes` answer the HTTP (anything else is 404). `expect` is the hosted model as JSON (numbers compare by value), `requests` the addresses fetched, in order. A source keeps its own `id`. Text pages become one escaped `<p>` per non-blank paragraph.",
+  "extension": "example-extension.json",
+  "routes": [
+    { "url": "https://ireader.example.test/latest?page=1", "file": "pages/latest.html" },
+    { "url": "https://ireader.example.test/search?keyword=paper+moon&page=1", "file": "pages/search.html" },
+    { "url": "https://ireader.example.test/book/paper-moon", "file": "pages/book.html" },
+    { "url": "https://ireader.example.test/book/paper-moon/1", "file": "pages/chapter-1.html" }
+  ],
+  "loader": {
+    "expect": {
+      "sources": [
+        { "id": 5311770000000000001, "name": "Example IReader Novels", "lang": "en", "format": "ireader", "section": "novels", "supportsLatest": false, "supportsSearch": true, "baseUrl": "https://ireader.example.test" }
+      ],
+      "notLoaded": [
+        { "name": "Missing", "reason": "This IReader extension has no source Missing, so Yorin cannot add it" }
+      ]
+    }
+  },
+  "cases": [
+    {
+      "name": "popular is the first listing",
+      "call": "popular",
+      "args": { "page": 1 },
+      "requests": ["https://ireader.example.test/latest?page=1"],
+      "expect": [
+        { "name": "Paper Moon", "path": "/book/paper-moon", "cover": "https://ireader.example.test/img/paper-moon.jpg" },
+        { "name": "Glass Garden", "path": "/book/glass-garden", "cover": null }
+      ]
+    },
+    {
+      "name": "search goes through Filter.Title with the trimmed query",
+      "call": "search",
+      "args": { "query": " paper moon", "page": 1 },
+      "requests": ["https://ireader.example.test/search?keyword=paper+moon&page=1"],
+      "expect": [
+        { "name": "Paper Moon", "path": "/book/paper-moon", "cover": "https://ireader.example.test/img/paper-moon.jpg" }
+      ]
+    },
+    {
+      "name": "details then chapters as the source returns them; ONGOING is Ongoing",
+      "call": "details",
+      "args": { "path": "/book/paper-moon" },
+      "requests": ["https://ireader.example.test/book/paper-moon", "https://ireader.example.test/book/paper-moon"],
+      "expect": {
+        "path": "/book/paper-moon",
+        "name": "Paper Moon",
+        "cover": "https://ireader.example.test/img/paper-moon-large.jpg",
+        "genres": "Fantasy, Romance",
+        "summary": "A moon made of paper.\nIt rises every night.",
+        "author": "D. Storyteller",
+        "artist": null,
+        "status": "Ongoing",
+        "chapters": [
+          { "name": "Chapter 1 & the Fold", "path": "/book/paper-moon/1", "releaseTime": null, "chapterNumber": 1 },
+          { "name": "Chapter 2", "path": "/book/paper-moon/2", "releaseTime": null, "chapterNumber": 2 }
+        ]
+      }
+    },
+    {
+      "name": "text pages become escaped paragraphs; blank ones are dropped",
+      "call": "text",
+      "args": { "path": "/book/paper-moon/1" },
+      "requests": ["https://ireader.example.test/book/paper-moon/1"],
+      "expect": "<p>The moon was folded twice.</p><p>Then it was &lt;bright&gt;.</p>"
+    }
+  ]
+}

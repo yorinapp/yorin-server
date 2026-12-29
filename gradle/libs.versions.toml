@@ -40,6 +40,12 @@ okhttp = "5.5.1"
 rxjava = "1.3.8"
 # Tests only: D8 builds the example extension's dex.
 r8 = "9.6.2"
+# The step 4 source hosts (source-hosts/): Shosetsu's Lua, IReader's Ktor and Ksoup, at the versions yorinapp/yorin
+# apps/android/source-hosts uses.
+luaj = "3.0.1"
+ktor = "3.6.3"
+ksoup = "0.2.6"
+junit-jupiter = "6.1.3"
 # The WebAssembly converter for the iPhone runtime (wasm-converter/).
 teavm = "0.17.1"
 
@@ -79,6 +85,13 @@ okhttp-brotli = { module = "com.squareup.okhttp3:okhttp-brotli", version.ref = "
 okhttp-zstd = { module = "com.squareup.okhttp3:okhttp-zstd", version.ref = "okhttp" }
 r8 = { module = "com.android.tools:r8", version.ref = "r8" }
 rxjava = { module = "io.reactivex:rxjava", version.ref = "rxjava" }
+luaj = { module = "org.luaj:luaj-jse", version.ref = "luaj" }
+ktor-client-core = { module = "io.ktor:ktor-client-core", version.ref = "ktor" }
+ktor-client-okhttp = { module = "io.ktor:ktor-client-okhttp", version.ref = "ktor" }
+ksoup = { module = "com.fleeksoft.ksoup:ksoup", version.ref = "ksoup" }
+kotlinx-coroutines-test = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-test", version.ref = "coroutines" }
+junit-jupiter = { module = "org.junit.jupiter:junit-jupiter", version.ref = "junit-jupiter" }
+junit-platform-launcher = { module = "org.junit.platform:junit-platform-launcher" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

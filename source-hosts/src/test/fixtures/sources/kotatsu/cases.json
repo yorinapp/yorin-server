@@ -1,0 +1,120 @@
+{
+  "about": "The Kotatsu shim: a user-added parser JAR runs on Yorin's MangaLoaderContext and lists as a manga source (contracts/source-shims/README.md, Kotatsu). The example parser is parser/ExampleComicsParser.kt, written by us against the host's fresh API declaration; each app compiles it into a JAR for its tests. `routes` answer the app's HTTP (every other address answers 404); `environment` is what the app hands the context. `loader` cases build the JAR two ways: only the parser classes (they link against the host's API), or the parser plus the API classes (a whole parsers library, whose own API wins; the host's bridge is defined again inside the JAR's loader). `cases` run in order on one loaded source; `expect` is the hosted model as JSON (numbers compare by value), `requests` the addresses fetched by that call, in order, and `requestHeaders` headers every request carried. Paging: Kotatsu lists by offset, so page n starts after (n - 1) times the size of page 1 and an empty page ends the list.",
+  "parser": "parser/ExampleComicsParser.kt",
+  "parserPackage": "app.yorin.tests.kotatsu",
+  "environment": { "userAgent": "Yorin/1.0 (tests)", "locales": ["en"] },
+  "routes": [
+    { "url": "https://kotatsu.example.test/list?sort=popular&offset=0", "file": "pages/list-popular.html" },
+    { "url": "https://kotatsu.example.test/list?sort=popular&offset=2", "file": "pages/list-empty.html" },
+    { "url": "https://kotatsu.example.test/list?sort=updated&offset=0", "file": "pages/list-updated.html" },
+    { "url": "https://kotatsu.example.test/search?q=example%20gate&offset=0", "file": "pages/search.html" },
+    { "url": "https://kotatsu.example.test/manga/example-gate", "file": "pages/manga.html" },
+    { "url": "https://kotatsu.example.test/chapter/example-gate/2", "file": "pages/chapter.html" },
+    { "url": "https://kotatsu.example.test/view/example-gate/2/1", "file": "pages/view.html" }
+  ],
+  "loader": [
+    {
+      "name": "a JAR with only parser classes links against the host's API",
+      "jar": "parser",
+      "expect": {
+        "bringsOwnApi": false,
+        "sources": [
+          { "id": 1982336339486084892, "name": "Example Comics", "lang": "en", "format": "kotatsu", "section": "manga", "supportsLatest": true, "supportsSearch": true, "baseUrl": "https://kotatsu.example.test" }
+        ],
+        "notLoaded": []
+      }
+    },
+    {
+      "name": "a JAR that brings its own parser API (a whole parsers library) runs on that API",
+      "jar": "parserAndApi",
+      "expect": {
+        "bringsOwnApi": true,
+        "sources": [
+          { "id": 1982336339486084892, "name": "Example Comics", "lang": "en", "format": "kotatsu", "section": "manga", "supportsLatest": true, "supportsSearch": true, "baseUrl": "https://kotatsu.example.test" }
+        ],
+        "notLoaded": []
+      }
+    }
+  ],
+  "cases": [
+    {
+      "name": "popular, page 1",
+      "call": "popular",
+      "args": { "page": 1 },
+      "requests": ["https://kotatsu.example.test/list?sort=popular&offset=0"],
+      "requestHeaders": { "User-Agent": "Yorin/1.0 (tests)", "Referer": "https://kotatsu.example.test/" },
+      "expect": {
+        "mangas": [
+          { "url": "/manga/example-gate", "title": "The Example Gate", "artist": null, "author": null, "description": null, "genres": [], "status": 0, "thumbnailUrl": "https://kotatsu.example.test/covers/example-gate.jpg", "initialized": false },
+          { "url": "/manga/sample-harbour", "title": "Sample Harbour", "artist": null, "author": null, "description": null, "genres": [], "status": 0, "thumbnailUrl": "https://kotatsu.example.test/covers/sample-harbour.jpg", "initialized": false }
+        ],
+        "hasNextPage": true
+      }
+    },
+    {
+      "name": "popular, page 2 starts at offset 2 (page 1 had two) and is empty: the end",
+      "call": "popular",
+      "args": { "page": 2 },
+      "requests": ["https://kotatsu.example.test/list?sort=popular&offset=2"],
+      "expect": { "mangas": [], "hasNextPage": false }
+    },
+    {
+      "name": "latest is the UPDATED order",
+      "call": "latest",
+      "args": { "page": 1 },
+      "requests": ["https://kotatsu.example.test/list?sort=updated&offset=0"],
+      "expect": {
+        "mangas": [
+          { "url": "/manga/sample-harbour", "title": "Sample Harbour", "artist": null, "author": null, "description": null, "genres": [], "status": 0, "thumbnailUrl": "https://kotatsu.example.test/covers/sample-harbour.jpg", "initialized": false }
+        ],
+        "hasNextPage": true
+      }
+    },
+    {
+      "name": "search trims the query and passes it in the filter",
+      "call": "search",
+      "args": { "query": "  example gate ", "page": 1 },
+      "requests": ["https://kotatsu.example.test/search?q=example%20gate&offset=0"],
+      "expect": {
+        "mangas": [
+          { "url": "/manga/example-gate", "title": "The Example Gate", "artist": null, "author": null, "description": null, "genres": [], "status": 0, "thumbnailUrl": null, "initialized": false }
+        ],
+        "hasNextPage": true
+      }
+    },
+    {
+      "name": "details: authors joined, tags as genres, ONGOING is Mihon's 1, the large cover wins",
+      "call": "details",
+      "args": { "manga": { "url": "/manga/example-gate", "title": "The Example Gate" } },
+      "requests": ["https://kotatsu.example.test/manga/example-gate"],
+      "expect": { "url": "/manga/example-gate", "title": "The Example Gate", "artist": null, "author": "A. Writer, B. Artist", "description": "A gate at the end of an example road.", "genres": ["Fantasy", "Mystery"], "status": 1, "thumbnailUrl": "https://kotatsu.example.test/covers/example-gate-large.jpg", "initialized": true }
+    },
+    {
+      "name": "chapters newest first; a chapter without a title is named by its number",
+      "call": "chapters",
+      "args": { "manga": { "url": "/manga/example-gate", "title": "The Example Gate" } },
+      "requests": ["https://kotatsu.example.test/manga/example-gate"],
+      "expect": [
+        { "url": "/chapter/example-gate/2", "name": "Chapter 2", "dateUpload": 1767312000000, "chapterNumber": 2, "scanlator": null },
+        { "url": "/chapter/example-gate/1", "name": "The Road", "dateUpload": 1767225600000, "chapterNumber": 1, "scanlator": "Example Group" }
+      ]
+    },
+    {
+      "name": "pages: the parser's page addresses, images resolved later",
+      "call": "pages",
+      "args": { "chapter": { "url": "/chapter/example-gate/2", "name": "Chapter 2", "chapterNumber": 2 } },
+      "requests": ["https://kotatsu.example.test/chapter/example-gate/2"],
+      "expect": [
+        { "index": 0, "url": "/view/example-gate/2/1", "imageUrl": null },
+        { "index": 1, "url": "/view/example-gate/2/2", "imageUrl": null }
+      ]
+    },
+    {
+      "name": "imageUrl is the parser's getPageUrl",
+      "call": "imageUrl",
+      "args": { "page": { "index": 0, "url": "/view/example-gate/2/1" } },
+      "requests": ["https://kotatsu.example.test/view/example-gate/2/1"],
+      "expect": "https://img.kotatsu.example.test/example-gate/2/1.webp"
+    }
+  ]
+}

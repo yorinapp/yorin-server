@@ -1,0 +1,9 @@
+{
+  "libraries": [
+    { "name": "example-util", "ver": "1.0.0" }
+  ],
+  "scripts": [
+    { "id": 970001, "name": "Example Lua Novels", "fileName": "ExampleLuaNovels", "imageURL": "https://lua.example.test/icon.png", "lang": "en", "ver": "1.2.0", "libVer": "1.0.0", "md5": "" },
+    { "id": 970002, "name": "Example Broken", "fileName": "ExampleBroken", "imageURL": "", "lang": "en", "ver": "0.1.0", "libVer": "1.0.0", "md5": "" }
+  ]
+}

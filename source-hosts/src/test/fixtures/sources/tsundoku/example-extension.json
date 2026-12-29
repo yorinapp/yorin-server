@@ -1,0 +1,71 @@
+{
+  "about": "A tiny Tsundoku-style extension, described instead of built: what its APK's manifest and classes would say. No real APK, site or repository. `novels.example.test` is answered from pages/.",
+  "package": {
+    "pkg": "app.yorin.tests.extension.en.examplenovels",
+    "name": "Tsundoku: Example Novels",
+    "versionName": "1.4.2",
+    "versionCode": 2,
+    "uses-feature": "tachiyomi.extension",
+    "metaData": {
+      "tachiyomi.extension.class": ".ExampleNovels;.ExampleComics;.ExamplePlain",
+      "tachiyomi.extension.nsfw": 0
+    }
+  },
+  "sources": [
+    {
+      "class": "app.yorin.tests.extension.en.examplenovels.ExampleNovels",
+      "superclass": "eu.kanade.tachiyomi.source.online.HttpSource",
+      "id": "4718291300457123401",
+      "name": "Example Novels",
+      "lang": "en",
+      "baseUrl": "https://novels.example.test",
+      "members": {
+        "isNovelSource": true,
+        "fetchPageText": "suspend fun fetchPageText(page: Page): String"
+      },
+      "chapters": [
+        {
+          "url": "/novel/example-gate/1",
+          "name": "Chapter 1",
+          "pages": [{ "index": 0, "url": "https://novels.example.test/novel/example-gate/1", "imageUrl": null }]
+        },
+        {
+          "url": "/novel/example-gate/2",
+          "name": "Chapter 2",
+          "pages": [{ "index": 0, "url": "https://novels.example.test/novel/example-gate/2.txt", "imageUrl": null }]
+        }
+      ],
+      "pageText": {
+        "https://novels.example.test/novel/example-gate/1": "pages/chapter-1.html",
+        "https://novels.example.test/novel/example-gate/2.txt": "pages/chapter-2.txt"
+      }
+    },
+    {
+      "class": "app.yorin.tests.extension.en.examplenovels.ExampleComics",
+      "superclass": "eu.kanade.tachiyomi.source.online.HttpSource",
+      "id": "4718291300457123402",
+      "name": "Example Comics",
+      "lang": "en",
+      "baseUrl": "https://comics.example.test",
+      "members": { "isNovelSource": false, "fetchPageText": "suspend fun fetchPageText(page: Page): String" }
+    },
+    {
+      "class": "app.yorin.tests.extension.en.examplenovels.ExamplePlain",
+      "superclass": "eu.kanade.tachiyomi.source.online.HttpSource",
+      "id": "4718291300457123403",
+      "name": "Example Plain",
+      "lang": "en",
+      "baseUrl": "https://plain.example.test",
+      "members": {}
+    },
+    {
+      "class": "app.yorin.tests.extension.en.examplenovels.ExampleBroken",
+      "superclass": "eu.kanade.tachiyomi.source.online.HttpSource",
+      "id": "4718291300457123404",
+      "name": "Example Broken",
+      "lang": "en",
+      "baseUrl": "https://broken.example.test",
+      "members": { "isNovelSource": true }
+    }
+  ]
+}

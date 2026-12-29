@@ -98,6 +98,7 @@ class HostHttpInterceptor(private val http: HostHttp) : Interceptor {
         val sentAt = System.currentTimeMillis()
         val answer = http.execute(HostRequest(request.method, request.url.toString(), headers, bytes, timeoutMillis))
         val receivedAt = System.currentTimeMillis()
+        if (answer.code >= 400) HttpFailures.record(request.url.toString(), answer.code, answer.headers, answer.body)
 
         val responseHeaders = Headers.Builder().apply { answer.headers.forEach { (n, v) -> addUnsafeNonAscii(n, v) } }.build()
         val cookies = okhttp3.Cookie.parseAll(request.url, responseHeaders)

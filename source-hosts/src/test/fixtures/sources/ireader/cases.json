@@ -1,0 +1,204 @@
+{
+  "about": "IReader JS shim cases (contracts/source-shims/ireader). Each case: a fresh novel engine context (`__novelHost`; prelude.js, vendor.js, runtime.js from shared/novel-runtime/dist), then ireader-shim.js; `parseIndex(text, indexUrl)`, or `load(entry, runtimeCode, sourceCode)` with the entry parseIndex made, then `__novelRuntime.describe()` or `invoke(method, argsJSON)` (LNReader plugin calls). HTTP is answered only from `routes`. The bridge calls follow IReader's published design for JavaScript sources (confirm against a real bundle). Synthetic hosts only.",
+  "shim": "ireader/ireader-shim.js",
+  "logHeaders": [
+    "accept"
+  ],
+  "sources": {
+    "example": {
+      "index": "index.min.json",
+      "indexUrl": "https://example.test/ireader/index.min.json",
+      "id": "example-novels",
+      "runtime": "js/runtime.js",
+      "code": "js/example-novels.js"
+    },
+    "noRuntime": {
+      "index": "index.min.json",
+      "indexUrl": "https://example.test/ireader/index.min.json",
+      "id": "example-novels",
+      "code": "js/example-novels.js"
+    }
+  },
+  "routes": [
+    {
+      "url": "https://ireader.example.test/api/popular?page=1",
+      "file": "pages/popular-1.json"
+    },
+    {
+      "url": "https://ireader.example.test/api/search?q=quiet%20sea&page=1",
+      "file": "pages/search.json"
+    },
+    {
+      "url": "https://ireader.example.test/api/book/quiet-sea",
+      "file": "pages/book.json"
+    },
+    {
+      "url": "https://ireader.example.test/api/book/quiet-sea/toc",
+      "file": "pages/toc.json"
+    },
+    {
+      "url": "https://ireader.example.test/api/book/quiet-sea/1",
+      "file": "pages/chapter-1.json"
+    }
+  ],
+  "cases": [
+    {
+      "name": "index: an entry with a JS bundle runs here, an APK/JAR-only entry says why not",
+      "call": "parseIndex",
+      "index": "index.min.json",
+      "indexUrl": "https://example.test/ireader/index.min.json",
+      "expect": {
+        "equals": [
+          {
+            "id": "example-novels",
+            "pkg": "app.yorin.tests.ireader.examplenovels",
+            "name": "Example Novels",
+            "lang": "en",
+            "version": "1.0.3",
+            "nsfw": false,
+            "jsUrl": "https://example.test/ireader/js/example-novels.js",
+            "runtimeUrl": "https://example.test/ireader/js/runtime.js",
+            "supported": true,
+            "reason": null
+          },
+          {
+            "id": "jvm-only",
+            "pkg": "app.yorin.tests.ireader.jvmonly",
+            "name": "Example JVM Only",
+            "lang": "en",
+            "version": "1.0.0",
+            "nsfw": false,
+            "jsUrl": null,
+            "runtimeUrl": null,
+            "supported": false,
+            "reason": "IReader APK and JAR extensions need the JVM host, which is not in Yorin yet"
+          }
+        ]
+      }
+    },
+    {
+      "name": "load: the source registers through initSource and loads as an LNReader plugin",
+      "source": "example",
+      "call": "load",
+      "expect": {
+        "equals": {
+          "ok": true
+        }
+      }
+    },
+    {
+      "name": "load without the shared runtime says so",
+      "source": "noRuntime",
+      "call": "load",
+      "expect": {
+        "error": {
+          "contains": "SourceBridge is missing (load the source list's runtime.js too)"
+        }
+      }
+    },
+    {
+      "name": "describe",
+      "source": "example",
+      "call": "describe",
+      "expect": {
+        "equals": {
+          "id": "example-novels",
+          "name": "Example Novels",
+          "version": "1.0.3",
+          "site": "https://ireader.example.test",
+          "filters": {},
+          "pluginSettings": {},
+          "hasPages": false
+        }
+      }
+    },
+    {
+      "name": "popularNovels through SourceBridge.search with an empty query",
+      "source": "example",
+      "call": "popularNovels",
+      "args": [
+        1,
+        {}
+      ],
+      "expect": {
+        "equals": [
+          {
+            "name": "Lantern Road",
+            "path": "book/lantern-road",
+            "cover": "https://ireader.example.test/c/lantern.jpg"
+          },
+          {
+            "name": "Quiet Sea",
+            "path": "book/quiet-sea",
+            "cover": "https://ireader.example.test/c/sea.jpg"
+          }
+        ],
+        "requests": [
+          "GET https://ireader.example.test/api/popular?page=1 accept=application/json"
+        ]
+      }
+    },
+    {
+      "name": "searchNovels",
+      "source": "example",
+      "call": "searchNovels",
+      "args": [
+        "quiet sea",
+        1
+      ],
+      "expect": {
+        "equals": [
+          {
+            "name": "Quiet Sea",
+            "path": "book/quiet-sea",
+            "cover": "https://ireader.example.test/c/sea.jpg"
+          }
+        ]
+      }
+    },
+    {
+      "name": "parseNovel: details and chapters, IReader status as LNReader's",
+      "source": "example",
+      "call": "parseNovel",
+      "args": [
+        "book/quiet-sea"
+      ],
+      "expect": {
+        "equals": {
+          "path": "book/quiet-sea",
+          "name": "Quiet Sea",
+          "cover": "https://ireader.example.test/c/sea.jpg",
+          "author": "Example Writer",
+          "summary": "Waves & a <quiet> shore.",
+          "genres": "Drama,Slice of Life",
+          "status": "Completed",
+          "chapters": [
+            {
+              "name": "Low Tide",
+              "path": "book/quiet-sea/1",
+              "releaseTime": "2026-03-01T00:00:00.000Z",
+              "chapterNumber": 1
+            },
+            {
+              "name": "High Tide",
+              "path": "book/quiet-sea/2",
+              "releaseTime": "2026-03-08T00:00:00.000Z",
+              "chapterNumber": 2
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "parseChapter: text pages become escaped paragraphs",
+      "source": "example",
+      "call": "parseChapter",
+      "args": [
+        "book/quiet-sea/1"
+      ],
+      "expect": {
+        "equals": "<p>The sea was quiet.</p>\n<p>A gull &lt;called&gt; &amp; left.</p>"
+      }
+    }
+  ]
+}

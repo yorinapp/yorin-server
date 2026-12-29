@@ -1,0 +1,12 @@
+{
+  "about": "A tiny IReader-style extension, described instead of built: what its APK's manifest would say (`confirm` against a user's extension before the format ships). No real APK, site or repository. The source class is source/ExampleIReaderNovels.kt; apps compile it into a JAR (JVM host) or load it from the test classpath (Android unit tests).",
+  "package": {
+    "pkg": "app.yorin.tests.ireader",
+    "name": "IReader: Example Novels",
+    "versionName": "1.0.0",
+    "versionCode": 1,
+    "uses-feature": "ireader",
+    "metaData": { "source.class": "app.yorin.tests.ireader.ExampleIReaderNovels", "source.nsfw": 0 }
+  },
+  "sourceClasses": ["app.yorin.tests.ireader.ExampleIReaderNovels", "app.yorin.tests.ireader.Missing"]
+}

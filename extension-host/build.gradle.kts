@@ -26,6 +26,14 @@ kotlin {
     }
 }
 
+// The step 4 fixtures (yorinapp/yorin contracts/fixtures/sources, copied into source-hosts/src/test/fixtures): their
+// example Kotatsu parser and IReader source compile into these tests, which run them through `call`.
+val sourceFixtures = rootProject.layout.projectDirectory.dir("source-hosts/src/test/fixtures/sources")
+sourceSets.test {
+    kotlin.srcDir(sourceFixtures.dir("kotatsu/parser"))
+    kotlin.srcDir(sourceFixtures.dir("ireader/source"))
+}
+
 // Our own example extension (src/example): compiled against the host's source API like a real extension is against
 // extensions-lib, then turned into a signed APK by the tests (D8, a binary manifest, apksig).
 val example: SourceSet by sourceSets.creating {
@@ -65,6 +73,9 @@ artifacts.add(exampleAnimeClasses.name, exampleAnimeJar)
 
 dependencies {
     api(project(":android-standins"))
+    // Kotatsu, Shosetsu and IReader (hosted/HostedSources): the step 4 source hosts and the libraries their
+    // extensions link against.
+    api(project(":source-hosts"))
     api(libs.kotlinx.coroutines.core)
     api(libs.kotlinx.serialization.json)
     api(libs.kotlinx.serialization.json.okio)
@@ -113,10 +124,12 @@ tasks.test {
     val animeJar = exampleAnimeJar.flatMap { it.archiveFile }
     val classpath = example.compileClasspath
     inputs.dir(fixtures)
+    inputs.dir(sourceFixtures)
     inputs.file(jar)
     inputs.file(animeJar)
     doFirst {
         systemProperty("yorin.extensionHost.fixtures", fixtures.asFile.absolutePath)
+        systemProperty("yorin.sourceFixtures", sourceFixtures.asFile.absolutePath)
         systemProperty("yorin.example.jar", jar.get().asFile.absolutePath)
         systemProperty("yorin.exampleAnime.jar", animeJar.get().asFile.absolutePath)
         systemProperty("yorin.example.classpath", classpath.files.joinToString(File.pathSeparator))

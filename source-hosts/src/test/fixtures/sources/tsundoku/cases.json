@@ -1,0 +1,36 @@
+{
+  "about": "What the Mihon loader (Android ExtensionLoader, the shared Kotlin extension host on iOS and Yorin Server) does with Tsundoku sources: `isNovelSource` true routes a source to Novels and its pages are read with `fetchPageText`. Read with example-extension.json. `route` is where the source is listed: `novels` or `manga` (or `notLoaded` with `reason` in words). `pageCases` are what one chapter's text becomes: `fetchPageText` returns the file in `pageText`, the reader turns it into blocks with the rules of contracts/fixtures/novels/blocks (HTML) or, for plain text (no `<` before the first letter), one `p` per paragraph split on blank lines.",
+  "extension": "example-extension.json",
+  "loaderCases": [
+    { "name": "isNovelSource true and fetchPageText: listed under Novels", "source": "ExampleNovels", "expect": { "route": "novels", "sourceId": "4718291300457123401", "reader": "text" } },
+    { "name": "isNovelSource false: a manga source as today", "source": "ExampleComics", "expect": { "route": "manga", "sourceId": "4718291300457123402", "reader": "images" } },
+    { "name": "no isNovelSource member (a plain Mihon source): manga as today", "source": "ExamplePlain", "expect": { "route": "manga", "sourceId": "4718291300457123403", "reader": "images" } },
+    { "name": "isNovelSource true without fetchPageText: not loaded, said in words", "source": "ExampleBroken", "expect": { "route": "notLoaded", "reason": "This novel source has no text reader (fetchPageText), so Yorin cannot open its chapters" } },
+    { "name": "the extension's language is from all its sources, as for manga", "source": "*", "expect": { "lang": "en", "novelSources": 1, "mangaSources": 2, "notLoaded": 1 } }
+  ],
+  "pageCases": [
+    {
+      "name": "an HTML chapter becomes sanitised blocks",
+      "source": "ExampleNovels",
+      "chapter": "/novel/example-gate/1",
+      "expect": {
+        "blocks": [
+          { "index": 0, "tag": "h2", "text": "Chapter 1: The Example Gate", "html": "Chapter 1: The Example Gate" },
+          { "index": 1, "tag": "p", "text": "The gate stood at the end of an example road.", "html": "The gate stood at the end of an example road." },
+          { "index": 2, "tag": "p", "text": "Nobody had opened it in years.", "html": "Nobody had opened it in years." }
+        ]
+      }
+    },
+    {
+      "name": "a plain-text chapter becomes one paragraph per blank-line block",
+      "source": "ExampleNovels",
+      "chapter": "/novel/example-gate/2",
+      "expect": {
+        "blocks": [
+          { "index": 0, "tag": "p", "text": "Plain text chapter, first line.", "html": "Plain text chapter, first line." },
+          { "index": 1, "tag": "p", "text": "Second paragraph after a blank line.", "html": "Second paragraph after a blank line." }
+        ]
+      }
+    }
+  ]
+}

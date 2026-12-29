@@ -1,0 +1,105 @@
+{
+  "about": "The Shosetsu shim: Lua extensions on luaj with the app's HTTP and Jsoup, listed under Novels (contracts/source-shims/README.md, Shosetsu). repo/ is an example repository written by us: index.json, src/<lang>/<fileName>.lua, lib/<name>.lua. `repo` pins what the index parses to; `loader` what each script loads as (`require` is answered from repo/lib); `cases` run in order on the loaded ExampleLuaNovels. `routes` answer the HTTP (anything else is 404). `expect` is the hosted model as JSON (numbers compare by value); `text` results compare with whitespace between tags removed. `requests` are the addresses fetched, in order (empty: nothing was fetched). Lua's data keys: QUERY = 0, PAGE = 1 (confirm against a user's extension).",
+  "repoIndex": { "url": "https://lua.example.test/repo/index.json", "file": "repo/index.json" },
+  "routes": [
+    { "url": "https://lua.example.test/popular?page=1", "file": "pages/popular.html" },
+    { "url": "https://lua.example.test/popular?page=2", "file": "pages/popular-2.html" },
+    { "url": "https://lua.example.test/search?q=lantern%20road", "file": "pages/search.html" },
+    { "url": "https://lua.example.test/novel/lantern-road", "file": "pages/novel.html" },
+    { "url": "https://lua.example.test/novel/lantern-road/1", "file": "pages/chapter-1.html" }
+  ],
+  "repo": {
+    "url": "https://lua.example.test/repo/index.json",
+    "scripts": [
+      { "id": 970001, "name": "Example Lua Novels", "fileName": "ExampleLuaNovels", "lang": "en", "version": "1.2.0", "libVersion": "1.0.0", "imageUrl": "https://lua.example.test/icon.png", "md5": null, "scriptUrl": "https://lua.example.test/repo/src/en/ExampleLuaNovels.lua" },
+      { "id": 970002, "name": "Example Broken", "fileName": "ExampleBroken", "lang": "en", "version": "0.1.0", "libVersion": "1.0.0", "imageUrl": "", "md5": null, "scriptUrl": "https://lua.example.test/repo/src/en/ExampleBroken.lua" }
+    ],
+    "libraries": [
+      { "name": "example-util", "version": "1.0.0", "url": "https://lua.example.test/repo/lib/example-util.lua" }
+    ]
+  },
+  "loader": [
+    {
+      "name": "a full extension loads as a Novels source; its id is SourceIds.of(\"shosetsu\", \"970001\")",
+      "script": "repo/src/en/ExampleLuaNovels.lua",
+      "lang": "en",
+      "expect": { "source": { "id": 6256055953902238150, "name": "Example Lua Novels", "lang": "en", "format": "shosetsu", "section": "novels", "supportsLatest": false, "supportsSearch": true, "baseUrl": "https://lua.example.test" } }
+    },
+    {
+      "name": "an extension without getPassage is not added, said in words",
+      "script": "repo/src/en/ExampleBroken.lua",
+      "lang": "en",
+      "expect": { "notLoaded": { "name": "Example Broken", "reason": "This Shosetsu extension can't open novels (no parseNovel or getPassage), so Yorin cannot add it" } }
+    }
+  ],
+  "source": "repo/src/en/ExampleLuaNovels.lua",
+  "cases": [
+    {
+      "name": "popular is the first listing, page 1; relative covers made absolute by the repo library",
+      "call": "popular",
+      "args": { "page": 1 },
+      "requests": ["https://lua.example.test/popular?page=1"],
+      "expect": [
+        { "name": "Lantern Road", "path": "/novel/lantern-road", "cover": "https://lua.example.test/covers/lantern-road.jpg" },
+        { "name": "Quiet Archive", "path": "/novel/quiet-archive", "cover": null }
+      ]
+    },
+    {
+      "name": "an incrementing listing asks for page 2",
+      "call": "popular",
+      "args": { "page": 2 },
+      "requests": ["https://lua.example.test/popular?page=2"],
+      "expect": []
+    },
+    {
+      "name": "search trims the query",
+      "call": "search",
+      "args": { "query": " lantern road ", "page": 1 },
+      "requests": ["https://lua.example.test/search?q=lantern%20road"],
+      "expect": [
+        { "name": "Lantern Road", "path": "/novel/lantern-road", "cover": "https://cdn.lua.example.test/lantern-road.jpg" }
+      ]
+    },
+    {
+      "name": "search that is not incrementing has no page 2, and fetches nothing",
+      "call": "search",
+      "args": { "query": "lantern road", "page": 2 },
+      "requests": [],
+      "expect": []
+    },
+    {
+      "name": "details with chapters oldest first; NovelStatus.COMPLETED is Completed",
+      "call": "details",
+      "args": { "path": "/novel/lantern-road" },
+      "requests": ["https://lua.example.test/novel/lantern-road"],
+      "expect": {
+        "path": "/novel/lantern-road",
+        "name": "Lantern Road",
+        "cover": "https://lua.example.test/covers/lantern-road-large.jpg",
+        "genres": "Adventure, Slice of Life",
+        "summary": "Lanterns line an example road.",
+        "author": "C. Novelist",
+        "artist": null,
+        "status": "Completed",
+        "chapters": [
+          { "name": "Chapter 1: Dawn", "path": "/novel/lantern-road/1", "releaseTime": "2026-01-01", "chapterNumber": 1 },
+          { "name": "Chapter 2: Dusk", "path": "/novel/lantern-road/2", "releaseTime": "2026-02-01", "chapterNumber": 2 }
+        ]
+      }
+    },
+    {
+      "name": "an HTML chapter is getPassage's HTML",
+      "call": "text",
+      "args": { "path": "/novel/lantern-road/1" },
+      "requests": ["https://lua.example.test/novel/lantern-road/1"],
+      "expect": "<h2>Chapter 1: Dawn</h2><p>The first lantern was lit at dawn.</p><p>Nobody saw who lit it.</p>"
+    },
+    {
+      "name": "a page the site doesn't have fails in words",
+      "call": "text",
+      "args": { "path": "/novel/lantern-road/9" },
+      "requests": ["https://lua.example.test/novel/lantern-road/9"],
+      "error": "HTTP 404"
+    }
+  ]
+}
