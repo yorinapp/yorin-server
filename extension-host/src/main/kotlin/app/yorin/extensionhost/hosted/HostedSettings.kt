@@ -123,29 +123,20 @@ class HostedSettingsStore(private val file: File, private val onChanged: () -> U
     }
 }
 
-/** IReader's per-source preference store, kept in a JSON file. */
-class FilePreferenceStore(private val file: File) : ireader.core.prefs.PreferenceStore {
-    private val values: MutableMap<String, JsonPrimitive> = try {
-        if (!file.isFile) LinkedHashMap() else (Json.parseToJsonElement(file.readText()) as JsonObject)
-            .mapValues { it.value as JsonPrimitive }.toMutableMap()
-    } catch (_: Exception) {
-        LinkedHashMap()
-    }
-
-    @Synchronized
-    override fun getString(key: String, defaultValue: String): String =
-        values[key]?.takeIf { it.isString }?.content ?: defaultValue
-
-    @Synchronized
-    override fun getInt(key: String, defaultValue: Int): Int = values[key]?.content?.toIntOrNull() ?: defaultValue
-
-    @Synchronized
-    override fun getBoolean(key: String, defaultValue: Boolean): Boolean = values[key]?.booleanOrNull ?: defaultValue
-
-    @Synchronized
-    override fun putString(key: String, value: String) {
-        values[key] = JsonPrimitive(value)
+/** IReader's per-source preference store, kept in a JSON file (an object of string values). */
+class FilePreferenceStore(file: File) : app.yorin.sourcehosts.ireader.StringPreferenceStore(
+    read(file),
+    { values ->
         file.parentFile?.mkdirs()
-        file.writeText(JsonObject(values).toString())
+        file.writeText(JsonObject(values.mapValues { JsonPrimitive(it.value) }).toString())
+    },
+) {
+    private companion object {
+        fun read(file: File): MutableMap<String, String> = try {
+            if (!file.isFile) LinkedHashMap() else (Json.parseToJsonElement(file.readText()) as JsonObject)
+                .mapValues { (it.value as JsonPrimitive).content }.toMutableMap()
+        } catch (_: Exception) {
+            LinkedHashMap()
+        }
     }
 }

@@ -11,8 +11,26 @@ import app.yorin.sourcehosts.NotLoaded
 import app.yorin.sourcehosts.NovelText
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.okhttp.OkHttp
+import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
+import io.ktor.serialization.gson.gson
+import ireader.core.http.BrowserEngine
+import ireader.core.http.HttpClients
 import ireader.core.http.HttpClientsInterface
+import ireader.core.prefs.Preference
 import ireader.core.prefs.PreferenceStore
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.serialization.KSerializer
+import kotlinx.serialization.builtins.SetSerializer
+import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.modules.SerializersModule
 import ireader.core.source.CatalogSource
 import ireader.core.source.Dependencies
 import ireader.core.source.HttpSource
@@ -37,7 +55,8 @@ class IReaderLoadResult(val sources: List<HostedNovelSource>, val notLoaded: Lis
 
 /**
  * IReader extensions (an APK on Android, its JAR on the JVM host) as Novels sources. The app provides the IReader
- * API (`ireader.core.*`, written fresh in this module), Ktor on the app's OkHttp client, and Ksoup.
+ * API (`ireader.core.*`, IReader's source-api 1.4.0 adapted in this module: `SourceFactory`, `ParsedHttpSource`,
+ * the models), Ktor on the app's OkHttp client, and jsoup.
  */
 object IReaderHost {
     const val FORMAT = "ireader"
@@ -59,11 +78,12 @@ object IReaderHost {
      * the loader is the extension APK's DexClassLoader with the app as parent.
      */
     fun load(loader: ClassLoader, sourceClasses: List<String>, environment: IReaderEnvironment): IReaderLoadResult {
-        val ktor = HttpClient(OkHttp) { engine { preconfigured = environment.httpClient } }
-        val clients = object : HttpClientsInterface {
-            override val default = ktor
-            override val cloudflareClient = ktor
+        // As IReader's app: Ktor on the app's client (its cookie jar keeps the cookies), JSON bodies through Gson.
+        val ktor = HttpClient(OkHttp) {
+            engine { preconfigured = environment.httpClient }
+            install(ContentNegotiation) { gson() }
         }
+        val clients: HttpClientsInterface = HttpClients(ktor, ktor, BrowserEngine(environment.httpClient))
         val sources = ArrayList<HostedNovelSource>()
         val notLoaded = ArrayList<NotLoaded>()
         for (name in sourceClasses) {
@@ -83,7 +103,9 @@ object IReaderHost {
                         ?: cls.getConstructor().newInstance()
                     ) as Source
             } catch (e: Exception) {
-                notLoaded += NotLoaded(label, "This IReader source failed to start: ${(e.cause ?: e).message}")
+                val cause = e.cause ?: e
+                if (System.getProperty("yorin.debugSources") == "true") cause.printStackTrace()
+                notLoaded += NotLoaded(label, "This IReader source failed to start: ${cause.message ?: cause.javaClass.name}")
                 continue
             }
             if (source !is CatalogSource) {
@@ -152,12 +174,67 @@ internal class IReaderNovelSource(private val source: CatalogSource) : HostedNov
     private fun item(info: MangaInfo) = HostedNovelItem(info.title, info.key, info.cover.ifEmpty { null })
 }
 
-class MemoryPreferenceStore : PreferenceStore {
-    private val values = HashMap<String, Any>()
-    override fun getString(key: String, defaultValue: String) = values[key] as? String ?: defaultValue
-    override fun getInt(key: String, defaultValue: Int) = values[key] as? Int ?: defaultValue
-    override fun getBoolean(key: String, defaultValue: Boolean) = values[key] as? Boolean ?: defaultValue
-    override fun putString(key: String, value: String) {
-        values[key] = value
+/** IReader preferences kept in memory. */
+class MemoryPreferenceStore : StringPreferenceStore(HashMap(), {})
+
+/**
+ * IReader's `PreferenceStore` over string values (each type written as text, objects by their serializer);
+ * [save] is called with every value after each change.
+ */
+open class StringPreferenceStore(
+    private val values: MutableMap<String, String>,
+    private val save: (Map<String, String>) -> Unit,
+) : PreferenceStore {
+    private val changes = MutableSharedFlow<String>(extraBufferCapacity = 16)
+
+    override fun getString(key: String, defaultValue: String): Preference<String> = pref(key, defaultValue, { it }, { it })
+    override fun getLong(key: String, defaultValue: Long): Preference<Long> =
+        pref(key, defaultValue, Long::toString) { it.toLongOrNull() ?: defaultValue }
+    override fun getInt(key: String, defaultValue: Int): Preference<Int> =
+        pref(key, defaultValue, Int::toString) { it.toIntOrNull() ?: defaultValue }
+    override fun getFloat(key: String, defaultValue: Float): Preference<Float> =
+        pref(key, defaultValue, Float::toString) { it.toFloatOrNull() ?: defaultValue }
+    override fun getBoolean(key: String, defaultValue: Boolean): Preference<Boolean> =
+        pref(key, defaultValue, Boolean::toString) { it.toBooleanStrictOrNull() ?: defaultValue }
+    override fun getStringSet(key: String, defaultValue: Set<String>): Preference<Set<String>> =
+        pref(key, defaultValue, { Json.encodeToString(SetSerializer(String.serializer()), it) }) {
+            runCatching { Json.decodeFromString(SetSerializer(String.serializer()), it) }.getOrDefault(defaultValue)
+        }
+    override fun <T> getObject(
+        key: String,
+        defaultValue: T,
+        serializer: (T) -> String,
+        deserializer: (String) -> T,
+    ): Preference<T> = pref(key, defaultValue, serializer, deserializer)
+    override fun <T> getJsonObject(
+        key: String,
+        defaultValue: T,
+        serializer: KSerializer<T>,
+        serializersModule: SerializersModule,
+    ): Preference<T> {
+        val json = Json { this.serializersModule = serializersModule; ignoreUnknownKeys = true }
+        return pref(key, defaultValue, { json.encodeToString(serializer, it) }) {
+            runCatching { json.decodeFromString(serializer, it) }.getOrDefault(defaultValue)
+        }
+    }
+
+    private fun <T> pref(key: String, default: T, write: (T) -> String, read: (String) -> T) = object : Preference<T> {
+        override fun key() = key
+        override fun get(): T = synchronized(values) { values[key] }?.let(read) ?: default
+        override fun set(value: T) = update { values[key] = write(value) }
+        override fun isSet() = synchronized(values) { key in values }
+        override fun delete() = update { values.remove(key) }
+        override fun defaultValue() = default
+        override fun changes(): Flow<T> = changes.filter { it == key }.map { get() }
+        override fun stateIn(scope: CoroutineScope): StateFlow<T> = changes().stateIn(scope, SharingStarted.Eagerly, get())
+
+        private fun update(change: () -> Unit) {
+            val snapshot = synchronized(values) {
+                change()
+                HashMap(values)
+            }
+            save(snapshot)
+            changes.tryEmit(key)
+        }
     }
 }

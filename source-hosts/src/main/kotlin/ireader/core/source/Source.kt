@@ -1,48 +1,75 @@
+// Adapted from https://github.com/IReaderorg/IReader (source-api 1.4.0, the API IReader extensions are built
+// against). Copyright IReader contributors, Apache License 2.0; files that carry the Tachiyomi notice below are
+// MPL-2.0. Changed for Yorin: no Android annotations, the platform parts are the host's.
+
+
+
 package ireader.core.source
 
-// Yorin's fresh declaration of the IReader extension API, written from IReader's published extension docs (names
-// and signatures only, no IReader code). The app provides these classes to extensions at run time, as Mihon's app
-// provides extensions-lib. Signatures are marked `confirm` in contracts/source-shims/README.md.
-
-import io.ktor.client.HttpClient
-import ireader.core.http.HttpClientsInterface
-import ireader.core.prefs.PreferenceStore
 import ireader.core.source.model.ChapterInfo
 import ireader.core.source.model.Command
-import ireader.core.source.model.CommandList
-import ireader.core.source.model.FilterList
-import ireader.core.source.model.Listing
 import ireader.core.source.model.MangaInfo
-import ireader.core.source.model.MangasPageInfo
 import ireader.core.source.model.Page
 
+/**
+ * A basic interface for creating a source. It could be an online source, a local source, etc...
+ */
 interface Source {
+
+    /**
+     * Id for the source. Must be unique.
+     */
     val id: Long
+
+    /**
+     * Name of the source.
+     */
     val name: String
+
     val lang: String
 
+    /**
+     * Returns an observable with the updated details for a manga.
+     *
+     * @param manga the manga to update.
+     */
     suspend fun getMangaDetails(manga: MangaInfo, commands: List<Command<*>>): MangaInfo
+
+    /**
+     * Returns an observable with all the available chapters for a manga.
+     *
+     * @param manga the manga to update.
+     * @param commands the list of commands
+     */
     suspend fun getChapterList(manga: MangaInfo, commands: List<Command<*>>): List<ChapterInfo>
+
+    /**
+     * Returns an observable with the list of pages a chapter has.
+     *
+     * @param chapter the chapter.
+     */
     suspend fun getPageList(chapter: ChapterInfo, commands: List<Command<*>>): List<Page>
-}
 
-interface CatalogSource : Source {
-    suspend fun getMangaList(sort: Listing?, page: Int): MangasPageInfo
-    suspend fun getMangaList(filters: FilterList, page: Int): MangasPageInfo
-    fun getListings(): List<Listing>
-    fun getFilters(): FilterList
-    fun getCommands(): CommandList
-}
-
-/** What the app hands every extension: HTTP clients (Ktor on the app's OkHttp) and the source's preferences. */
-class Dependencies(val httpClients: HttpClientsInterface, val preferences: PreferenceStore)
-
-abstract class HttpSource(protected val dependencies: Dependencies) : CatalogSource {
-    abstract val baseUrl: String
-    open val versionId: Int = 1
-    open val client: HttpClient get() = dependencies.httpClients.default
-
-    override fun getListings(): List<Listing> = emptyList()
-    override fun getFilters(): FilterList = emptyList()
-    override fun getCommands(): CommandList = emptyList()
+    /**
+     * Returns a regex used to determine chapter information.
+     *
+     * @return empty regex will run default parser.
+     */
+    fun getRegex(): Regex {
+        return Regex("")
+    }
+    
+    /**
+     * Get a unique identifier for this source (combination of name and lang)
+     */
+    fun getSourceKey(): String {
+        return "$name-$lang-$id"
+    }
+    
+    /**
+     * Check if this source matches the given ID
+     */
+    fun matchesId(sourceId: Long): Boolean {
+        return this.id == sourceId
+    }
 }

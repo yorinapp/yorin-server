@@ -5,9 +5,9 @@ plugins {
 }
 
 // Hosts for the JVM source formats of yorinapp/yorin docs/sources-everywhere.md, step 4: Kotatsu parser JARs, Shosetsu
-// Lua extensions and IReader extensions. The same code as yorinapp/yorin apps/android/source-hosts (Yorin's own,
-// written fresh from each format's public API and docs; no Kotatsu, Shosetsu or IReader code), so the Android app,
-// Yorin Server and the iPhone runtime load the same classes. The extension host (extension-host/) puts them behind
+// Lua extensions and IReader extensions. Started as yorinapp/yorin apps/android/source-hosts; the API the extensions
+// link against is each format's own where a fresh declaration did not match real extensions (IReader's source-api,
+// `ireader/core`, Apache-2.0; Kotatsu's parser contract, `org/koitharu`, GPL-3.0), each file naming its origin. The extension host (extension-host/) puts them behind
 // its `call(method, json)`.
 java {
     sourceCompatibility = JavaVersion.VERSION_17
@@ -37,9 +37,13 @@ dependencies {
     api(libs.kotlinx.coroutines.core)
     // Shosetsu: Lua 5.2 on the JVM (MIT); interpreted, so the iPhone runtime runs it too.
     api(libs.luaj)
-    // IReader: Ktor on the host's OkHttp client, and Ksoup (both Apache-2.0).
+    // IReader: Ktor on the host's OkHttp client with the plugins IReader's app gives its extensions (content
+    // negotiation with kotlinx.serialization and Gson), jsoup, and Ksoup (all Apache-2.0).
     api(libs.ktor.client.core)
     api(libs.ktor.client.okhttp)
+    api(libs.ktor.client.content.negotiation)
+    api(libs.ktor.serialization.kotlinx.json)
+    api(libs.ktor.serialization.gson)
     api(libs.ksoup)
     implementation(libs.kotlinx.serialization.json)
 
