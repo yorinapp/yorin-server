@@ -21,6 +21,9 @@ kotlin {
 application {
     mainClass.set("app.yorin.server.MainKt")
     applicationName = "yorin-server"
+    // Shosetsu's Lua runs on luaj, which calls Java methods by reflection, also those of java.util's own list and map
+    // classes that answers come in (as on Android, where nothing stops it).
+    applicationDefaultJvmArgs = listOf("--add-opens=java.base/java.util=ALL-UNNAMED")
 }
 
 // The release version: -Pyorin.version=<x.y.z> (the release workflow passes the tag without its "v").
@@ -126,6 +129,8 @@ tasks.jar {
         attributes(
             "Main-Class" to "app.yorin.server.MainKt",
             "Implementation-Version" to serverVersion,
+            // The same for `java -jar` (see applicationDefaultJvmArgs).
+            "Add-Opens" to "java.base/java.util",
         )
     }
     doFirst { manifest.attributes("Class-Path" to classPath.get()) }

@@ -35,7 +35,6 @@ import okhttp3.Request
 import java.io.Closeable
 import java.io.File
 import java.io.IOException
-import java.security.MessageDigest
 import java.util.Locale
 import java.util.jar.JarFile
 import java.util.zip.ZipFile
@@ -378,11 +377,8 @@ class HostedSources(
         val entry = repo.scripts.firstOrNull { it.id.toString() == id }
             ?: throw HostException("notFound", "the repository has no extension $id")
         val script = fetchText(entry.scriptUrl)
-        entry.md5?.let { want ->
-            // Some repositories put a SHA-256 in `md5`.
-            val got = MessageDigest.getInstance(if (want.length == 64) "SHA-256" else "MD5").digest(script.toByteArray()).joinToString("") { "%02x".format(it) }
-            if (!got.equals(want, ignoreCase = true)) throw HostException("malformed", "the extension does not match the repository's checksum")
-        }
+        // The index's `md5` (an MD5, or in some repositories a SHA-256) is not checked: Shosetsu itself only keeps it to
+        // see updates, and repositories often publish it stale, so checking it turned away extensions Shosetsu installs.
         val libs = LinkedHashMap<String, String>()
         var pending = requiredLibraries(script)
         while (pending.isNotEmpty()) {
