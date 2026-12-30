@@ -70,9 +70,41 @@ class YorinKotatsuBridge : KotatsuBridgeFactory {
                 continue
             }
             context.parser = parser
-            sources += KotatsuMangaSource(parser, about)
+            sources += KotatsuMangaSource(parser, about.name, about.title, about.locale)
         }
+        if (sources.isEmpty() && notLoaded.isEmpty()) factory(environment, loader, sources, notLoaded)
         return KotatsuLoadResult(sources, notLoaded)
+    }
+    /** A shrunk library has no annotations left: its `MangaParserSource` list and parser factory name the parsers. */
+    private fun factory(
+        environment: KotatsuEnvironment,
+        loader: ClassLoader?,
+        sources: MutableList<HostedMangaSource>,
+        notLoaded: MutableList<NotLoaded>,
+    ) {
+        val enum = runCatching {
+            Class.forName("org.koitharu.kotatsu.parsers.model.MangaParserSource", false, loader)
+        }.getOrNull() ?: return
+        val create = runCatching {
+            Class.forName("org.koitharu.kotatsu.parsers.MangaParserFactoryKt", false, loader)
+                .getMethod("newParser", enum, MangaLoaderContext::class.java)
+        }.getOrNull() ?: return
+        for (entry in enum.enumConstants.orEmpty()) {
+            fun read(getter: String): Any? = runCatching { enum.getMethod(getter).invoke(entry) }.getOrNull()
+            val name = (entry as Enum<*>).name
+            val title = read("getTitle") as? String ?: name
+            val type = read("getContentType")
+            if (read("isBroken") == true || type == ContentType.NOVEL) continue
+            val context = YorinMangaLoaderContext(environment)
+            val parser = try {
+                create.invoke(null, entry, context) as MangaParser
+            } catch (e: Exception) {
+                notLoaded += NotLoaded(title, "This Kotatsu parser failed to start: ${(e.cause ?: e).message}")
+                continue
+            }
+            context.parser = parser
+            sources += KotatsuMangaSource(parser, name, title, read("getLocale") as? String ?: "")
+        }
     }
 }
 
@@ -121,14 +153,19 @@ private class ProceedWith(private val chain: okhttp3.Interceptor.Chain, private 
     override fun request(): okhttp3.Request = request
 }
 
-internal class KotatsuMangaSource(private val parser: MangaParser, about: MangaSourceParser) : HostedMangaSource {
+internal class KotatsuMangaSource(
+    private val parser: MangaParser,
+    key: String,
+    title: String,
+    locale: String,
+) : HostedMangaSource {
 
     private val orders = parser.availableSortOrders
 
     override val info = HostedSourceInfo(
-        id = SourceIds.of(KotatsuHost.FORMAT, about.name),
-        name = about.title,
-        lang = about.locale.ifEmpty { "all" },
+        id = SourceIds.of(KotatsuHost.FORMAT, key),
+        name = title,
+        lang = locale.ifEmpty { "all" },
         format = KotatsuHost.FORMAT,
         section = "manga",
         supportsLatest = SortOrder.UPDATED in orders,

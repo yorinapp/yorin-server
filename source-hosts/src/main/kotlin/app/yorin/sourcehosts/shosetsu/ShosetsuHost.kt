@@ -170,6 +170,8 @@ internal class ShosetsuLua(private val client: OkHttpClient, private val librari
                 return globals.load(text, name).call().also { loadedLibs[name] = it }
             }
         }
+        // Shosetsu's own name for it.
+        globals["Require"] = globals["require"]
 
         // Network
         fn("GET") { a -> java(Request.Builder().url(a.checkjstring(1)).headers(headersOf(a.arg(2))).get().build()) }

@@ -26,7 +26,8 @@ class ApkInfo(
 ) {
     val isExtension: Boolean get() = family != null
 
-    private val keys get() = Keys.of(family ?: ExtensionFamily.MANGA)
+    private val keys get() =
+        if (metaData?.containsKey(Keys.NOVEL.sourceClass) == true) Keys.NOVEL else Keys.of(family ?: ExtensionFamily.MANGA)
 
     /** The values the support check reads, typed as Android's Bundle getters return them. */
     val supportMetadata: ExtensionSupport.Metadata?
@@ -71,6 +72,15 @@ class ApkInfo(
                 contentWarning = METADATA_CONTENT_WARNING,
                 labelPrefix = "Tachiyomi: ",
             )
+            val NOVEL = Keys(
+                feature = NOVEL_EXTENSION_FEATURE,
+                sourceClass = "tachiyomi.novelextension.class",
+                nsfw = "tachiyomi.novelextension.nsfw",
+                name = METADATA_NAME,
+                extensionLib = METADATA_EXTENSION_LIB,
+                contentWarning = METADATA_CONTENT_WARNING,
+                labelPrefix = "Tsundoku: ",
+            )
             val ANIME = Keys(
                 feature = "tachiyomi.animeextension",
                 sourceClass = "tachiyomi.animeextension.class",
@@ -90,6 +100,7 @@ class ApkInfo(
 
     companion object {
         const val EXTENSION_FEATURE = "tachiyomi.extension"
+        const val NOVEL_EXTENSION_FEATURE = "tachiyomi.novelextension"
         const val ANIME_EXTENSION_FEATURE = "tachiyomi.animeextension"
         const val METADATA_SOURCE_CLASS = "tachiyomi.extension.class"
         const val METADATA_NSFW = "tachiyomi.extension.nsfw"
@@ -114,12 +125,14 @@ class ApkInfo(
                 ?.takeIf { it.isNotEmpty() }
             val label = application?.string("label")
             val features = manifest.children("uses-feature").mapNotNull { it.string("name") }.toSet()
+            // Tsundoku's novel extensions are manga extensions under their own feature and keys.
+            val novel = NOVEL_EXTENSION_FEATURE in features
             val family = when {
-                EXTENSION_FEATURE in features -> ExtensionFamily.MANGA
+                EXTENSION_FEATURE in features || novel -> ExtensionFamily.MANGA
                 ANIME_EXTENSION_FEATURE in features -> ExtensionFamily.ANIME
                 else -> null
             }
-            val keys = Keys.of(family ?: ExtensionFamily.MANGA)
+            val keys = if (novel) Keys.NOVEL else Keys.of(family ?: ExtensionFamily.MANGA)
             return ApkInfo(
                 packageName = manifest.string("package") ?: throw IllegalArgumentException("Manifest without package"),
                 versionCode = manifest.int("versionCode")?.toLong() ?: 0L,

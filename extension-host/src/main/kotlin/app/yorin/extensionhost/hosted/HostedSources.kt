@@ -379,7 +379,8 @@ class HostedSources(
             ?: throw HostException("notFound", "the repository has no extension $id")
         val script = fetchText(entry.scriptUrl)
         entry.md5?.let { want ->
-            val got = MessageDigest.getInstance("MD5").digest(script.toByteArray()).joinToString("") { "%02x".format(it) }
+            // Some repositories put a SHA-256 in `md5`.
+            val got = MessageDigest.getInstance(if (want.length == 64) "SHA-256" else "MD5").digest(script.toByteArray()).joinToString("") { "%02x".format(it) }
             if (!got.equals(want, ignoreCase = true)) throw HostException("malformed", "the extension does not match the repository's checksum")
         }
         val libs = LinkedHashMap<String, String>()
@@ -406,7 +407,7 @@ class HostedSources(
     }
 
     private fun requiredLibraries(script: String): List<String> =
-        Regex("""require\s*\(?\s*["']([^"']+)["']""").findAll(script).map { it.groupValues[1] }.distinct().toList()
+        Regex("""[Rr]equire\s*\(?\s*["']([^"']+)["']""").findAll(script).map { it.groupValues[1] }.distinct().toList()
 
     private fun repo(args: JsonObject): JsonElement = when (val format = args.string("format")) {
         ShosetsuHost.FORMAT -> {
