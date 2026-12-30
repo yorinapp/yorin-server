@@ -104,6 +104,10 @@ after a failed HTTP answer carries its status, key headers, the first 2 KB and w
 example, a Shosetsu repository at `https://novels.example.test/index.json` lists its scripts with `hosted.repo`, and
 `hosted.install` of one adds its source, ready for `popular`, `search` and `pageText`.
 
+The hosts follow each format's real extension API: Kotatsu's parser contract v2 (parser files of the forks that use
+its package), Shosetsu's Lua API with its filters, and IReader's source API 1.4.0 with `SourceFactory`. Mihon
+extensions built on tachiyomix 1.7 load as well as 1.6 ones.
+
 ## Layout
 
 - `engine/` - the CloudStream engine shared by the server and the Android add-on (repositories, installed state,
