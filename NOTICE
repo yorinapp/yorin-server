@@ -76,6 +76,10 @@ GPL-3.0, taken at commit 2c2029a1a7deb53c0a79b1032cb8cc56461e02c1 (2026-12-14):
     (https://gitlab.com/shosetsuorg/kotlin-lib, GPL-3.0-or-later, Copyright the Shosetsu developers): the Lua
     globals, filters, novel models and Lua helpers extensions use. Each file names what was changed.
 
+11. source-hosts/src/main/kotlin/org/koitharu/** is Kotatsu's parser contract (API v2) from kotatsu-parsers-redo
+    (https://github.com/Kotatsu-Redo/kotatsu-parsers-redo, src/contract at commit df78738, GPL-3.0, Copyright the
+    Kotatsu developers), which parser bundles link against; `MangaSourceParser` is public and kept at run time.
+
 The approach of converting Android dex code with dex2jar and providing Android stand-ins follows
 Suwayomi-Server's AndroidCompat (https://github.com/Suwayomi/Suwayomi-Server, MPL-2.0); no Suwayomi code is
 included. The stand-ins in android-standins/ (android.*, androidx.preference, androidx.core) are written anew with the same class and method

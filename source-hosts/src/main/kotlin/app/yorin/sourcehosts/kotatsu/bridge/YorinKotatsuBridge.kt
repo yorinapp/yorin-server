@@ -15,13 +15,18 @@ import app.yorin.sourcehosts.kotatsu.KotatsuEnvironment
 import app.yorin.sourcehosts.kotatsu.KotatsuHost
 import app.yorin.sourcehosts.kotatsu.KotatsuLoadResult
 import okhttp3.CookieJar
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.koitharu.kotatsu.parsers.MangaLoaderContext
 import org.koitharu.kotatsu.parsers.MangaParser
 import org.koitharu.kotatsu.parsers.MangaSourceParser
+import org.koitharu.kotatsu.parsers.ParsersBundle
+import org.koitharu.kotatsu.parsers.bitmap.Bitmap
+import org.koitharu.kotatsu.parsers.bitmap.Rect
 import org.koitharu.kotatsu.parsers.config.ConfigKey
 import org.koitharu.kotatsu.parsers.config.MangaSourceConfig
-import org.koitharu.kotatsu.parsers.model.ContentType
 import org.koitharu.kotatsu.parsers.model.Manga
 import org.koitharu.kotatsu.parsers.model.MangaChapter
 import org.koitharu.kotatsu.parsers.model.MangaListFilter
@@ -29,11 +34,20 @@ import org.koitharu.kotatsu.parsers.model.MangaPage
 import org.koitharu.kotatsu.parsers.model.MangaSource
 import org.koitharu.kotatsu.parsers.model.MangaState
 import org.koitharu.kotatsu.parsers.model.SortOrder
+import java.awt.image.BufferedImage
+import java.io.ByteArrayOutputStream
 import java.util.Base64
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import javax.imageio.ImageIO
 
-/** Defined inside each JAR's loader by [KotatsuHost]; talks to the host only through the hosted models. */
+/**
+ * Defined inside each JAR's loader by [KotatsuHost]; talks to the host only through the hosted models.
+ *
+ * Kotatsu's forks change a few members of the parser API (the type `MangaParser.source` returns, `evaluateJs`'s
+ * arguments, how a library lists its parsers), so the bridge reaches those by reflection and links directly only
+ * against members every current fork has the same.
+ */
 class YorinKotatsuBridge : KotatsuBridgeFactory {
 
     override fun create(
@@ -44,14 +58,28 @@ class YorinKotatsuBridge : KotatsuBridgeFactory {
         val loader = classLoader ?: javaClass.classLoader
         val sources = ArrayList<HostedMangaSource>()
         val notLoaded = ArrayList<NotLoaded>()
+        // A parsers library names its parsers: a v2 bundle by ParsersBundleImpl, older ones by MangaParserSource.
+        if (!bundle(environment, loader, sources, notLoaded)) factory(environment, loader, sources, notLoaded)
+        if (sources.isEmpty() && notLoaded.isEmpty()) annotated(environment, classNames, loader, sources, notLoaded)
+        return KotatsuLoadResult(sources, notLoaded)
+    }
+
+    /** Parser classes marked with `@MangaSourceParser`, as a JAR of the user's own parsers has them. */
+    private fun annotated(
+        environment: KotatsuEnvironment,
+        classNames: List<String>,
+        loader: ClassLoader?,
+        sources: MutableList<HostedMangaSource>,
+        notLoaded: MutableList<NotLoaded>,
+    ) {
         for (name in classNames) {
             val cls = runCatching { Class.forName(name, false, loader) }.getOrNull() ?: continue
-            val about = cls.getAnnotation(MangaSourceParser::class.java) ?: continue
+            val about = runCatching { cls.getAnnotation(MangaSourceParser::class.java) }.getOrNull() ?: continue
             if (!MangaParser::class.java.isAssignableFrom(cls)) {
                 notLoaded += NotLoaded(about.title, "This Kotatsu entry is not a parser, so Yorin cannot open it")
                 continue
             }
-            if (about.type == ContentType.NOVEL) {
+            if (about.type.name == "NOVEL") {
                 notLoaded += NotLoaded(about.title, "Kotatsu novel parsers don't run in Yorin yet")
                 continue
             }
@@ -62,54 +90,104 @@ class YorinKotatsuBridge : KotatsuBridgeFactory {
                 notLoaded += NotLoaded(about.title, "This Kotatsu parser needs a newer Yorin")
                 continue
             }
-            val context = YorinMangaLoaderContext(environment)
-            val parser = try {
+            start(environment, about.name, about.title, about.locale, sources, notLoaded) { context ->
                 constructor.newInstance(context) as MangaParser
-            } catch (e: Exception) {
-                notLoaded += NotLoaded(about.title, "This Kotatsu parser failed to start: ${(e.cause ?: e).message}")
-                continue
             }
-            context.parser = parser
-            sources += KotatsuMangaSource(parser, about.name, about.title, about.locale)
         }
-        if (sources.isEmpty() && notLoaded.isEmpty()) factory(environment, loader, sources, notLoaded)
-        return KotatsuLoadResult(sources, notLoaded)
     }
-    /** A shrunk library has no annotations left: its `MangaParserSource` list and parser factory name the parsers. */
+
+    /** A v2 parsers bundle (`core.ParsersBundleImpl`): its sources, and its `newParser`. */
+    private fun bundle(
+        environment: KotatsuEnvironment,
+        loader: ClassLoader?,
+        sources: MutableList<HostedMangaSource>,
+        notLoaded: MutableList<NotLoaded>,
+    ): Boolean {
+        val impl = runCatching { Class.forName(BUNDLE_CLASS, true, loader) }.getOrNull() ?: return false
+        val bundle = runCatching { impl.getField("INSTANCE").get(null) }.getOrNull() ?: return false
+        val list = runCatching { impl.getMethod("getSources").invoke(bundle) as List<*> }.getOrNull() ?: return false
+        val create = impl.methods.firstOrNull { it.name == "newParser" && it.parameterCount == 2 } ?: return false
+        for (entry in list) {
+            if (entry == null) continue
+            each(environment, entry, sources, notLoaded, bundle) { context -> create.invoke(bundle, entry, context) }
+        }
+        return true
+    }
+
+    /** A library without a bundle: its `MangaParserSource` list and `MangaParserFactoryKt.newParser`. */
     private fun factory(
         environment: KotatsuEnvironment,
         loader: ClassLoader?,
         sources: MutableList<HostedMangaSource>,
         notLoaded: MutableList<NotLoaded>,
     ) {
-        val enum = runCatching {
-            Class.forName("org.koitharu.kotatsu.parsers.model.MangaParserSource", false, loader)
-        }.getOrNull() ?: return
-        val create = runCatching {
-            Class.forName("org.koitharu.kotatsu.parsers.MangaParserFactoryKt", false, loader)
-                .getMethod("newParser", enum, MangaLoaderContext::class.java)
-        }.getOrNull() ?: return
+        val enum = runCatching { Class.forName("$API.model.MangaParserSource", false, loader) }.getOrNull() ?: return
+        val create = runCatching { Class.forName("$API.MangaParserFactoryKt", false, loader) }.getOrNull()
+            ?.methods?.firstOrNull { it.name == "newParser" && it.parameterCount == 2 && it.parameterTypes[0] == enum }
+            ?: return
         for (entry in enum.enumConstants.orEmpty()) {
-            fun read(getter: String): Any? = runCatching { enum.getMethod(getter).invoke(entry) }.getOrNull()
-            val name = (entry as Enum<*>).name
-            val title = read("getTitle") as? String ?: name
-            val type = read("getContentType")
-            if (read("isBroken") == true || type == ContentType.NOVEL) continue
-            val context = YorinMangaLoaderContext(environment)
-            val parser = try {
-                create.invoke(null, entry, context) as MangaParser
-            } catch (e: Exception) {
-                notLoaded += NotLoaded(title, "This Kotatsu parser failed to start: ${(e.cause ?: e).message}")
-                continue
-            }
-            context.parser = parser
-            sources += KotatsuMangaSource(parser, name, title, read("getLocale") as? String ?: "")
+            each(environment, entry, sources, notLoaded, null) { context -> create.invoke(null, entry, context) }
         }
+    }
+
+    private fun each(
+        environment: KotatsuEnvironment,
+        entry: Any,
+        sources: MutableList<HostedMangaSource>,
+        notLoaded: MutableList<NotLoaded>,
+        bundle: Any?,
+        create: (MangaLoaderContext) -> Any?,
+    ) {
+        val name = read(entry, "getName") as? String ?: entry.toString()
+        val title = read(entry, "getTitle") as? String ?: name
+        val type = read(entry, "getContentType")?.toString()
+        if (read(entry, "isBroken") == true || type == "NOVEL") return
+        start(environment, name, title, read(entry, "getLocale") as? String ?: "", sources, notLoaded, bundle) {
+            create(it) as MangaParser
+        }
+    }
+
+    private fun start(
+        environment: KotatsuEnvironment,
+        key: String,
+        title: String,
+        locale: String,
+        sources: MutableList<HostedMangaSource>,
+        notLoaded: MutableList<NotLoaded>,
+        bundle: Any? = null,
+        create: (MangaLoaderContext) -> MangaParser,
+    ) {
+        val context = YorinMangaLoaderContext(environment, bundle)
+        val parser = try {
+            create(context)
+        } catch (e: Throwable) {
+            val cause = if (e is java.lang.reflect.InvocationTargetException) e.cause ?: e else e
+            if (cause is VirtualMachineError) throw cause
+            notLoaded += NotLoaded(title, "This Kotatsu parser failed to start: ${cause.message ?: cause.javaClass.name}")
+            return
+        }
+        context.parser = parser
+        sources += KotatsuMangaSource(parser, key, title, locale)
+    }
+
+    private companion object {
+        const val API = "org.koitharu.kotatsu.parsers"
+        const val BUNDLE_CLASS = "$API.core.ParsersBundleImpl"
     }
 }
 
-/** Yorin's `MangaLoaderContext`: the app's OkHttp client with the parser as its interceptor, settings and Base64. */
-internal class YorinMangaLoaderContext(private val environment: KotatsuEnvironment) : MangaLoaderContext() {
+/** A getter's value, or null when [target] has no such getter. */
+internal fun read(target: Any, getter: String): Any? =
+    runCatching { target.javaClass.getMethod(getter).invoke(target) }.getOrNull()
+
+/**
+ * Yorin's `MangaLoaderContext`: the app's OkHttp client with the parser as its interceptor, settings, JS, Base64
+ * and images. [bundle] is the library's parsers bundle, for a parser that opens another source of its library.
+ */
+internal class YorinMangaLoaderContext(
+    private val environment: KotatsuEnvironment,
+    private val bundle: Any?,
+) : MangaLoaderContext() {
     @Volatile var parser: MangaParser? = null
 
     override val httpClient: OkHttpClient by lazy {
@@ -133,7 +211,17 @@ internal class YorinMangaLoaderContext(private val environment: KotatsuEnvironme
 
     override val cookieJar: CookieJar get() = environment.httpClient.cookieJar
 
+    override val parsers: ParsersBundle
+        get() = bundle as? ParsersBundle ?: throw UnsupportedOperationException("This Kotatsu library has no bundle")
+
+    @Deprecated("Provide a base url")
     override suspend fun evaluateJs(script: String): String? = environment.evaluateJs(script)
+
+    override suspend fun evaluateJs(baseUrl: String, script: String, timeout: Long): String? =
+        environment.evaluateJs(script)
+
+    /** The two-argument form some forks declare instead. */
+    suspend fun evaluateJs(baseUrl: String, script: String): String? = environment.evaluateJs(script)
 
     override fun getConfig(source: MangaSource): MangaSourceConfig = object : MangaSourceConfig {
         @Suppress("UNCHECKED_CAST")
@@ -145,6 +233,38 @@ internal class YorinMangaLoaderContext(private val environment: KotatsuEnvironme
     override fun encodeBase64(data: ByteArray): String = Base64.getEncoder().encodeToString(data)
     override fun decodeBase64(data: String): ByteArray = Base64.getDecoder().decode(data)
     override fun getPreferredLocales(): List<Locale> = environment.locales
+
+    override fun redrawImageResponse(response: Response, redraw: (image: Bitmap) -> Bitmap): Response {
+        val body = response.body
+        val image = body.byteStream().use { ImageIO.read(it) } ?: return response
+        val result = redraw(ImageBitmap(image)) as ImageBitmap
+        val out = ByteArrayOutputStream()
+        ImageIO.write(result.image, "png", out)
+        return response.newBuilder()
+            .body(out.toByteArray().toResponseBody("image/png".toMediaType()))
+            .removeHeader("Content-Length")
+            .header("Content-Type", "image/png")
+            .build()
+    }
+
+    override fun createBitmap(width: Int, height: Int): Bitmap =
+        ImageBitmap(BufferedImage(width, height, BufferedImage.TYPE_INT_ARGB))
+}
+
+/** Kotatsu's `Bitmap` on a Java image, for parsers that put scrambled pages back together. */
+internal class ImageBitmap(val image: BufferedImage) : Bitmap {
+    override val width: Int get() = image.width
+    override val height: Int get() = image.height
+
+    override fun drawBitmap(sourceBitmap: Bitmap, src: Rect, dst: Rect) {
+        val from = (sourceBitmap as ImageBitmap).image
+        val g = image.createGraphics()
+        try {
+            g.drawImage(from, dst.left, dst.top, dst.right, dst.bottom, src.left, src.top, src.right, src.bottom, null)
+        } finally {
+            g.dispose()
+        }
+    }
 }
 
 /** A chain whose request is [request] (the one with the user agent), for the parser's own interceptor. */
@@ -161,6 +281,9 @@ internal class KotatsuMangaSource(
 ) : HostedMangaSource {
 
     private val orders = parser.availableSortOrders
+
+    /** The parser's source; its type differs between Kotatsu's forks, all of them a MangaSource. */
+    private val source = read(parser, "getSource") as MangaSource
 
     override val info = HostedSourceInfo(
         id = SourceIds.of(KotatsuHost.FORMAT, key),
@@ -220,7 +343,7 @@ internal class KotatsuMangaSource(
     override suspend fun pages(chapter: HostedChapter): List<HostedPage> {
         val known = chapters[chapter.url] ?: MangaChapter(
             id = 0, title = chapter.name, number = chapter.chapterNumber, volume = 0, url = chapter.url,
-            scanlator = chapter.scanlator, uploadDate = chapter.dateUpload, branch = null, source = parser.source,
+            scanlator = chapter.scanlator, uploadDate = chapter.dateUpload, branch = null, source = source,
         )
         return parser.getPages(known).mapIndexed { index, page ->
             pages[page.url] = page
@@ -229,14 +352,14 @@ internal class KotatsuMangaSource(
     }
 
     override suspend fun imageUrl(page: HostedPage): String =
-        parser.getPageUrl(pages[page.url] ?: MangaPage(0, page.url, null, parser.source))
+        parser.getPageUrl(pages[page.url] ?: MangaPage(0, page.url, null, source))
 
     private suspend fun detailed(manga: HostedManga): Manga {
         val known = mangas[manga.url] ?: Manga(
             id = 0, title = manga.title, altTitles = emptySet(), url = manga.url, publicUrl = "",
-            rating = Manga.NO_RATING,
+            rating = -1f,
             contentRating = null, coverUrl = manga.thumbnailUrl, tags = emptySet(), state = null, authors = emptySet(),
-            source = parser.source,
+            source = source,
         )
         return parser.getDetails(known).also { mangas[it.url] = it }
     }

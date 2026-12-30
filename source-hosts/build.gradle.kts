@@ -45,6 +45,9 @@ dependencies {
     api(libs.ktor.serialization.kotlinx.json)
     api(libs.ktor.serialization.gson)
     api(libs.ksoup)
+    // Kotatsu: what its parser contract and parser bundles use besides OkHttp and jsoup (Apache-2.0, JSON licence).
+    api(libs.androidx.collection)
+    api(libs.org.json)
     implementation(libs.kotlinx.serialization.json)
 
     testImplementation(libs.junit.jupiter)

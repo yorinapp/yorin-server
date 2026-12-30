@@ -1,19 +1,9 @@
+// Adapted from https://github.com/Kotatsu-Redo/kotatsu-parsers-redo (src/contract at df78738, the parser API v2
+// that parser builds link against). Copyright (C) the Kotatsu developers. GNU General Public License v3.0.
+
 package org.koitharu.kotatsu.parsers.config
 
-// Fresh declaration of the Kotatsu parser API surface (see ../MangaLoaderContext.kt).
+public interface MangaSourceConfig {
 
-interface MangaSourceConfig {
-    operator fun <T> get(key: ConfigKey<T>): T
-}
-
-sealed class ConfigKey<T>(val key: String) {
-    abstract val defaultValue: T
-
-    class Domain(vararg val presetValues: String) : ConfigKey<String>("domain") {
-        override val defaultValue: String get() = presetValues.first()
-    }
-
-    class ShowSuspiciousContent(override val defaultValue: Boolean) : ConfigKey<Boolean>("show_suspicious")
-
-    class UserAgent(override val defaultValue: String) : ConfigKey<String>("user_agent")
+	public operator fun <T> get(key: ConfigKey<T>): T
 }

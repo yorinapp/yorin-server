@@ -71,6 +71,7 @@ aircompressor = { module = "io.airlift:aircompressor", version = "0.27" }
 bouncycastle = { module = "org.bouncycastle:bcprov-jdk18on", version = "1.87" }
 rhino = { module = "org.mozilla:rhino", version = "1.9.3" }
 org-json = { module = "org.json:json", version = "20261213" }
+androidx-collection = { module = "androidx.collection:collection-jvm", version = "1.5.0" }
 nanohttpd = { module = "org.nanohttpd:nanohttpd", version.ref = "nanohttpd" }
 jmdns = { module = "org.jmdns:jmdns", version.ref = "jmdns" }
 slf4j-nop = { module = "org.slf4j:slf4j-nop", version.ref = "slf4j" }

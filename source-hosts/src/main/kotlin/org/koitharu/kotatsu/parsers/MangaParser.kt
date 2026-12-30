@@ -1,48 +1,79 @@
-package org.koitharu.kotatsu.parsers
+// Adapted from https://github.com/Kotatsu-Redo/kotatsu-parsers-redo (src/contract at df78738, the parser API v2
+// that parser builds link against). Copyright (C) the Kotatsu developers. GNU General Public License v3.0.
 
-// Fresh declaration of the Kotatsu parser API surface (see MangaLoaderContext.kt).
+package org.koitharu.kotatsu.parsers
 
 import okhttp3.Headers
 import okhttp3.Interceptor
-import okhttp3.Response
+import org.koitharu.kotatsu.parsers.config.ConfigKey
 import org.koitharu.kotatsu.parsers.config.MangaSourceConfig
-import org.koitharu.kotatsu.parsers.model.ContentType
-import org.koitharu.kotatsu.parsers.model.Manga
-import org.koitharu.kotatsu.parsers.model.MangaChapter
-import org.koitharu.kotatsu.parsers.model.MangaListFilter
-import org.koitharu.kotatsu.parsers.model.MangaListFilterCapabilities
-import org.koitharu.kotatsu.parsers.model.MangaListFilterOptions
-import org.koitharu.kotatsu.parsers.model.MangaPage
-import org.koitharu.kotatsu.parsers.model.MangaSource
-import org.koitharu.kotatsu.parsers.model.SortOrder
+import org.koitharu.kotatsu.parsers.model.*
+import org.koitharu.kotatsu.parsers.model.search.MangaSearchQuery
+import org.koitharu.kotatsu.parsers.model.search.MangaSearchQueryCapabilities
+import java.util.*
 
-/** Marks a parser class; the host finds parsers in a JAR by it. */
-@Target(AnnotationTarget.CLASS)
-@Retention(AnnotationRetention.RUNTIME)
-annotation class MangaSourceParser(
-    val name: String,
-    val title: String,
-    val locale: String = "",
-    val type: ContentType = ContentType.MANGA,
-)
+public interface MangaParser : Interceptor {
 
-interface MangaParser : Interceptor {
-    val source: MangaSource
-    val availableSortOrders: Set<SortOrder>
-    val filterCapabilities: MangaListFilterCapabilities
-    val config: MangaSourceConfig
-    val domain: String
+	public val source: ParserMangaSource
 
-    /** One page of a list: [offset] is the number of entries already shown; an empty list is the end. */
-    suspend fun getList(offset: Int, order: SortOrder, filter: MangaListFilter): List<Manga>
+	/**
+	 * Supported [SortOrder] variants. Must not be empty.
+	 *
+	 * For better performance use [EnumSet] for more than one item.
+	 */
+	public val availableSortOrders: Set<SortOrder>
 
-    /** The manga with its details and chapters (oldest first). */
-    suspend fun getDetails(manga: Manga): Manga
-    suspend fun getPages(chapter: MangaChapter): List<MangaPage>
-    suspend fun getPageUrl(page: MangaPage): String
-    suspend fun getFilterOptions(): MangaListFilterOptions
+	@Deprecated("Too complex. Use filterCapabilities instead")
+	public val searchQueryCapabilities: MangaSearchQueryCapabilities
 
-    fun getRequestHeaders(): Headers
+	public val filterCapabilities: MangaListFilterCapabilities
 
-    override fun intercept(chain: Interceptor.Chain): Response = chain.proceed(chain.request())
+	public val config: MangaSourceConfig
+
+	public val authorizationProvider: MangaParserAuthProvider?
+
+	/**
+	 * Provide default domain and available alternatives, if any.
+	 *
+	 * Never hardcode domain in requests, use [domain] instead.
+	 */
+	public val configKeyDomain: ConfigKey.Domain
+
+	public val domain: String
+
+	@Deprecated("Too complex. Use getList with filter instead")
+	public suspend fun getList(query: MangaSearchQuery): List<Manga>
+
+	public suspend fun getList(offset: Int, order: SortOrder, filter: MangaListFilter): List<Manga>
+
+	/**
+	 * Parse details for [Manga]: chapters list, description, large cover, etc.
+	 * Must return the same manga, may change any fields excepts id, url and source
+	 * @see Manga.copy
+	 */
+	public suspend fun getDetails(manga: Manga): Manga
+
+	/**
+	 * Parse pages list for specified chapter.
+	 * @see MangaPage for details
+	 */
+	public suspend fun getPages(chapter: MangaChapter): List<MangaPage>
+
+	/**
+	 * Fetch direct link to the page image.
+	 */
+	public suspend fun getPageUrl(page: MangaPage): String
+
+	public suspend fun getFilterOptions(): MangaListFilterOptions
+
+	/**
+	 * Parse favicons from the main page of the source`s website
+	 */
+	public suspend fun getFavicons(): Favicons
+
+	public fun onCreateConfig(keys: MutableCollection<ConfigKey<*>>)
+
+	public suspend fun getRelatedManga(seed: Manga): List<Manga>
+
+	public fun getRequestHeaders(): Headers
 }

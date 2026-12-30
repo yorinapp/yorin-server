@@ -1,7 +1,7 @@
 package app.yorin.tests.kotatsu
 
-// An example Kotatsu-style parser written by Yorin for the tests, against Yorin's fresh declaration of the parser
-// API. Not a real parser: kotatsu.example.test is answered from ../pages (cases.json `routes`).
+// An example Kotatsu-style parser written by Yorin for the tests, against Kotatsu's parser API v2 (the contract
+// in source-hosts/src/main/kotlin/org/koitharu). Not a real parser: kotatsu.example.test is answered from ../pages (cases.json `routes`).
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -11,34 +11,51 @@ import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import org.koitharu.kotatsu.parsers.MangaLoaderContext
 import org.koitharu.kotatsu.parsers.MangaParser
+import org.koitharu.kotatsu.parsers.MangaParserAuthProvider
 import org.koitharu.kotatsu.parsers.MangaSourceParser
 import org.koitharu.kotatsu.parsers.config.ConfigKey
 import org.koitharu.kotatsu.parsers.config.MangaSourceConfig
 import org.koitharu.kotatsu.parsers.model.ContentRating
+import org.koitharu.kotatsu.parsers.model.ContentType
+import org.koitharu.kotatsu.parsers.model.Favicons
 import org.koitharu.kotatsu.parsers.model.Manga
 import org.koitharu.kotatsu.parsers.model.MangaChapter
 import org.koitharu.kotatsu.parsers.model.MangaListFilter
 import org.koitharu.kotatsu.parsers.model.MangaListFilterCapabilities
 import org.koitharu.kotatsu.parsers.model.MangaListFilterOptions
 import org.koitharu.kotatsu.parsers.model.MangaPage
-import org.koitharu.kotatsu.parsers.model.MangaSource
+import org.koitharu.kotatsu.parsers.model.ParserMangaSource
 import org.koitharu.kotatsu.parsers.model.MangaState
 import org.koitharu.kotatsu.parsers.model.MangaTag
 import org.koitharu.kotatsu.parsers.model.SortOrder
+import org.koitharu.kotatsu.parsers.model.search.MangaSearchQuery
+import org.koitharu.kotatsu.parsers.model.search.MangaSearchQueryCapabilities
 import java.net.URLEncoder
 
-object ExampleComicsSource : MangaSource {
-    override val name = "EXAMPLE_COMICS"
-}
+object ExampleComicsSource : ParserMangaSource("EXAMPLE_COMICS", "Example Comics", "en", ContentType.COMICS, false)
 
+@OptIn(org.koitharu.kotatsu.parsers.InternalParsersApi::class)
 @MangaSourceParser("EXAMPLE_COMICS", "Example Comics", "en")
 class ExampleComicsParser(private val context: MangaLoaderContext) : MangaParser {
-    override val source: MangaSource = ExampleComicsSource
+    override val source: ParserMangaSource = ExampleComicsSource
     override val availableSortOrders = setOf(SortOrder.POPULARITY, SortOrder.UPDATED, SortOrder.RELEVANCE)
     override val filterCapabilities = MangaListFilterCapabilities(isSearchSupported = true)
-    private val domainKey = ConfigKey.Domain("kotatsu.example.test")
+
+    @Deprecated("Too complex. Use filterCapabilities instead")
+    override val searchQueryCapabilities = MangaSearchQueryCapabilities()
+    override val configKeyDomain = ConfigKey.Domain("kotatsu.example.test")
+    override val authorizationProvider: MangaParserAuthProvider? = null
     override val config: MangaSourceConfig get() = context.getConfig(source)
-    override val domain: String get() = config[domainKey]
+    override val domain: String get() = config[configKeyDomain]
+
+    @Deprecated("Too complex. Use getList with filter instead")
+    override suspend fun getList(query: MangaSearchQuery): List<Manga> = emptyList()
+    override suspend fun getFavicons(): Favicons = Favicons.EMPTY
+    override fun onCreateConfig(keys: MutableCollection<ConfigKey<*>>) {
+        keys += configKeyDomain
+    }
+    override suspend fun getRelatedManga(seed: Manga): List<Manga> = emptyList()
+    override fun intercept(chain: okhttp3.Interceptor.Chain): okhttp3.Response = chain.proceed(chain.request())
 
     override fun getRequestHeaders(): Headers = Headers.Builder().add("Referer", "https://$domain/").build()
 
@@ -65,7 +82,7 @@ class ExampleComicsParser(private val context: MangaLoaderContext) : MangaParser
                 altTitles = emptySet(),
                 url = link.attr("href"),
                 publicUrl = link.absUrl("href"),
-                rating = Manga.NO_RATING,
+                rating = -1f,
                 contentRating = ContentRating.SAFE,
                 coverUrl = e.selectFirst("img")?.absUrl("src"),
                 tags = emptySet(),
