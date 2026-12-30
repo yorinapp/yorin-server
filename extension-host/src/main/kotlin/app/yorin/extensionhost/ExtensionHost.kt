@@ -239,15 +239,19 @@ class ExtensionHost @JvmOverloads constructor(
         "details" -> {
             val source = source(args)
             val manga = mangaFrom(args.obj("manga"))
-            val update = runBlocking { source.getMangaUpdate(manga, emptyList(), fetchDetails = true, fetchChapters = false) }
-            mangaJson(update.manga, manga)
+            val details = runBlocking {
+                source.getMangaUpdate(manga, emptyList(), fetchDetails = true, fetchChapters = false).manga()
+            }
+            mangaJson(details, manga)
         }
         "chapters" -> {
             val source = source(args)
             val manga = mangaFrom(args.obj("manga"))
-            val update = runBlocking { source.getMangaUpdate(manga, emptyList(), fetchDetails = false, fetchChapters = true) }
+            val list = runBlocking {
+                source.getMangaUpdate(manga, emptyList(), fetchDetails = false, fetchChapters = true).chapters()
+            }
             JsonArray(
-                update.chapters.map { chapter ->
+                list.map { chapter ->
                     @Suppress("DEPRECATION")
                     if (source is HttpSource) source.prepareNewChapter(chapter, manga)
                     chapterJson(chapter)
@@ -864,7 +868,8 @@ class ExtensionHost @JvmOverloads constructor(
         put("artist", manga.artist)
         put("author", manga.author)
         put("description", manga.description)
-        put("genre", manga.genre)
+        // tachiyomix 1.7 extensions may set only the list.
+        put("genre", manga.genre?.takeIf { it.isNotBlank() } ?: manga.genres.joinToString(", ").ifEmpty { null })
         put("status", manga.status)
         put("thumbnailUrl", manga.thumbnail_url)
         put("updateStrategy", manga.update_strategy.name)
@@ -891,8 +896,9 @@ class ExtensionHost @JvmOverloads constructor(
         put("url", chapter.url)
         put("name", chapter.name)
         put("dateUpload", chapter.date_upload)
-        put("chapterNumber", chapter.chapter_number)
-        put("scanlator", chapter.scanlator)
+        // tachiyomix 1.7 extensions may set only the text number and the scanlator list.
+        put("chapterNumber", chapter.chapter_number.takeIf { it >= 0f } ?: chapter.number?.toFloatOrNull() ?: -1f)
+        put("scanlator", chapter.scanlator ?: chapter.scanlators.joinToString(", ").ifEmpty { null })
         if (chapter.memo.isNotEmpty()) put("memo", chapter.memo)
     }
 

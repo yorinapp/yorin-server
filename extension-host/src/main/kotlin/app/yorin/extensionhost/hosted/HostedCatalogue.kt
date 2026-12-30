@@ -164,7 +164,7 @@ class HostedNovelCatalogue(
         description = summary
         author = this@toManga.author
         artist = this@toManga.artist
-        genre = genres
+        genre = this@toManga.genres
         status = when (this@toManga.status) {
             "Ongoing" -> SManga.ONGOING
             "Completed" -> SManga.COMPLETED
@@ -199,7 +199,7 @@ private fun SManga.toHosted() = HostedManga(
     artist = artist,
     author = author,
     description = description,
-    genres = getGenres().orEmpty(),
+    genres = genres,
     status = status,
     thumbnailUrl = thumbnail_url,
     initialized = initialized,

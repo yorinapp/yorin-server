@@ -15,6 +15,18 @@ open class Page(
     @Transient var uri: Uri? = null, // Deprecated but can't be deleted due to extensions
 ) : ProgressListener {
 
+    /**
+     * tachiyomix 1.7's page constructor (mihonapp/extensions-lib, Apache-2.0), which has no index: the app numbers
+     * pages by their order.
+     */
+    constructor(url: String, imageUrl: String? = null, musicKey: String? = null) : this(0, url, imageUrl) {
+        this.musicKey = musicKey
+    }
+
+    /** Background music for the page (tachiyomix 1.7); the host ignores it. */
+    @Transient
+    var musicKey: String? = null
+
     val number: Int
         get() = index + 1
 
