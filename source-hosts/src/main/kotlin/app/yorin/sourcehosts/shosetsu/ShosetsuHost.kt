@@ -9,54 +9,35 @@ import app.yorin.sourcehosts.HostedSourceInfo
 import app.yorin.sourcehosts.NotLoaded
 import app.yorin.sourcehosts.NovelText
 import app.yorin.sourcehosts.SourceIds
+import app.yorin.sourcehosts.shosetsu.lib.Filter
+import app.yorin.sourcehosts.shosetsu.lib.Novel
+import app.yorin.sourcehosts.shosetsu.lib.ShosetsuKeys
+import app.yorin.sourcehosts.shosetsu.lib.ShosetsuLuaLib
+import app.yorin.sourcehosts.shosetsu.lib.mapify
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import okhttp3.FormBody
-import okhttp3.Headers
-import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.RequestBody
-import okhttp3.RequestBody.Companion.toRequestBody
-import org.jsoup.Jsoup
-import org.luaj.vm2.Globals
-import org.luaj.vm2.LoadState
 import org.luaj.vm2.LuaError
-import org.luaj.vm2.LuaFunction
 import org.luaj.vm2.LuaTable
 import org.luaj.vm2.LuaValue
-import org.luaj.vm2.Varargs
-import org.luaj.vm2.compiler.LuaC
-import org.luaj.vm2.lib.Bit32Lib
-import org.luaj.vm2.lib.CoroutineLib
-import org.luaj.vm2.lib.OneArgFunction
-import org.luaj.vm2.lib.PackageLib
-import org.luaj.vm2.lib.StringLib
-import org.luaj.vm2.lib.TableLib
-import org.luaj.vm2.lib.VarArgFunction
 import org.luaj.vm2.lib.jse.CoerceJavaToLua
-import org.luaj.vm2.lib.jse.CoerceLuaToJava
-import org.luaj.vm2.lib.jse.JseBaseLib
-import org.luaj.vm2.lib.jse.JseMathLib
-import org.luaj.vm2.lib.jse.JseOsLib
 
 /**
  * Runs Shosetsu Lua extensions on luaj (MIT) with the app's OkHttp client and Jsoup, as Novels sources. The Lua
- * API (globals, constructors, the extension table's fields) is written fresh from Shosetsu's published extension
- * docs; Shosetsu's kotlin-lib (GPL-3.0) is not used or copied. One Lua state per extension, used by one call at
- * a time.
+ * API (globals, constructors, filters, the extension table's keys) is Shosetsu's own, adapted from its kotlin-lib
+ * in [app.yorin.sourcehosts.shosetsu.lib]. One Lua state per extension, used by one call at a time.
  */
 object ShosetsuHost {
     const val FORMAT = "shosetsu"
 
-    /** Lua's `data[QUERY]` and `data[PAGE]` keys (`confirm`). */
-    const val QUERY = 0
-    const val PAGE = 1
+    /** Lua's `data[QUERY]` and `data[PAGE]` keys. */
+    const val QUERY = ShosetsuKeys.QUERY
+    const val PAGE = ShosetsuKeys.PAGE
 
     /**
-     * Loads one extension script. [libraries] answers `require(name)` with a repository library's text (null when
+     * Loads one extension script. [libraries] answers `Require(name)` with a repository library's text (null when
      * the repository has none of that name). Returns the source, or why it cannot run.
      */
     fun load(
@@ -90,191 +71,129 @@ object ShosetsuHost {
                 ),
             )
         }
-        if (!table["id"].isnumber()) return Result(null, NotLoaded(name, "This Shosetsu extension has no id"))
-        return Result(ShosetsuNovelSource(runtime, table, lang), null)
+        val id = table["id"].takeIf(LuaValue::isnumber)?.toint() ?: metadataId(script)
+            ?: return Result(null, NotLoaded(name, "This Shosetsu extension has no id"))
+        return try {
+            Result(ShosetsuNovelSource(runtime, table as LuaTable, id, lang), null)
+        } catch (e: LuaError) {
+            Result(null, NotLoaded(name, "This Shosetsu extension failed to start: ${e.message}"))
+        }
+    }
+
+    /** The id in the script's first line (`-- {"id": 1, ...}`), which newer scripts give instead of the table's. */
+    private fun metadataId(script: String): Int? {
+        val line = script.lineSequence().firstOrNull()?.trim()?.takeIf { it.startsWith("--") } ?: return null
+        return Regex(""""id"\s*:\s*(-?\d+)""").find(line)?.groupValues?.get(1)?.toIntOrNull()
     }
 
     class Result(val source: HostedNovelSource?, val notLoaded: NotLoaded?)
 }
 
-/** The Lua state and the globals Shosetsu extensions expect. */
-internal class ShosetsuLua(private val client: OkHttpClient, private val libraries: (String) -> String?) {
-    val globals = Globals()
+/** The Lua state of one extension: Shosetsu's globals, and the repository libraries it requires, loaded once. */
+internal class ShosetsuLua(client: OkHttpClient, private val libraries: (String) -> String?) {
     private val loadedLibs = HashMap<String, LuaValue>()
+    private val lib = ShosetsuLuaLib(client, ::library)
+    val globals = lib.globals()
 
-    init {
-        globals.load(JseBaseLib())
-        globals.load(PackageLib())
-        globals.load(TableLib())
-        globals.load(StringLib())
-        globals.load(Bit32Lib())
-        globals.load(CoroutineLib())
-        globals.load(JseMathLib())
-        globals.load(JseOsLib())
-        LoadState.install(globals)
-        LuaC.install(globals)
-        // A source script reads the network only through the host: no files, processes or Java classes.
-        val os = globals["os"]
-        globals["os"] =
-            LuaTable().also { safe -> listOf("time", "date", "clock", "difftime").forEach { safe[it] = os[it] } }
-        listOf("dofile", "loadfile", "luajava", "io", "debug", "package").forEach { globals[it] = LuaValue.NIL }
-        install()
+    private fun library(name: String): LuaValue? {
+        loadedLibs[name]?.let { return it }
+        val text = libraries(name) ?: return null
+        return globals.load(text, name).call().also { loadedLibs[name] = it }
     }
 
-    private fun fn(name: String, body: (Varargs) -> LuaValue) {
-        globals[name] = object : VarArgFunction() {
-            override fun invoke(args: Varargs): Varargs = body(args)
-        }
-    }
-
-    private fun java(value: Any?): LuaValue = if (value == null) LuaValue.NIL else CoerceJavaToLua.coerce(value)
-
-    private fun headersOf(value: LuaValue): Headers = when {
-        value.isnil() -> Headers.Builder().build()
-        value.isuserdata(Headers::class.java) -> value.touserdata(Headers::class.java) as Headers
-        value.istable() -> Headers.Builder().apply {
-            var k = LuaValue.NIL
-            while (true) {
-                val next = value.next(k)
-                k = next.arg1()
-                if (k.isnil()) break
-                add(k.tojstring(), next.arg(2).tojstring())
-            }
-        }.build()
-        else -> Headers.Builder().build()
-    }
-
-    private fun execute(request: Request): ShosetsuResponse = client.newCall(request).execute().use { response ->
-        if (!response.isSuccessful) throw LuaError("HTTP ${response.code} for ${request.url}")
-        ShosetsuResponse(response.code, response.body.string(), response.request.url.toString())
-    }
-
-    private fun install() {
-        globals["QUERY"] = LuaValue.valueOf(ShosetsuHost.QUERY)
-        globals["PAGE"] = LuaValue.valueOf(ShosetsuHost.PAGE)
-        globals["ChapterType"] = LuaTable().also { t ->
-            listOf("STRING", "HTML", "EPUB", "PDF", "MARKDOWN").forEachIndexed { i, n -> t[n] = LuaValue.valueOf(i) }
-        }
-        globals["NovelStatus"] = LuaTable().also { t ->
-            listOf("PUBLISHING", "COMPLETED", "PAUSED", "UNKNOWN").forEachIndexed { i, n -> t[n] = LuaValue.valueOf(i) }
-        }
-        globals["require"] = object : OneArgFunction() {
-            override fun call(arg: LuaValue): LuaValue {
-                val name = arg.checkjstring()
-                loadedLibs[name]?.let { return it }
-                val text =
-                    libraries(name)
-                        ?: throw LuaError(
-                            "This extension needs the library \"$name\", which its repository doesn't have",
-                        )
-                return globals.load(text, name).call().also { loadedLibs[name] = it }
-            }
-        }
-        // Shosetsu's own name for it.
-        globals["Require"] = globals["require"]
-
-        // Network
-        fn("GET") { a -> java(Request.Builder().url(a.checkjstring(1)).headers(headersOf(a.arg(2))).get().build()) }
-        fn("POST") { a ->
-            val body = a.arg(3).takeUnless(LuaValue::isnil)?.touserdata(RequestBody::class.java) as RequestBody?
-            java(
-                Request.Builder().url(
-                    a.checkjstring(1),
-                ).headers(headersOf(a.arg(2))).post(body ?: FormBody.Builder().build()).build(),
-            )
-        }
-        fn("Request") { a -> java(execute(a.checkuserdata(1, Request::class.java) as Request)) }
-        fn("RequestDocument") { a ->
-            val r = execute(a.checkuserdata(1, Request::class.java) as Request)
-            java(Jsoup.parse(r.text, r.url))
-        }
-        fn("GETDocument") { a ->
-            val r = execute(Request.Builder().url(a.checkjstring(1)).headers(headersOf(a.arg(2))).get().build())
-            java(Jsoup.parse(r.text, r.url))
-        }
-        fn("Document") { a -> java(Jsoup.parse(a.checkjstring(1))) }
-        fn("HeadersBuilder") { java(Headers.Builder()) }
-        fn("FormBodyBuilder") { java(FormBody.Builder()) }
-        fn("DEFAULT_HEADERS") { java(Headers.Builder().build()) }
-        fn("MediaType") { a -> java(a.checkjstring(1).toMediaType()) }
-        fn("RequestBody") { a ->
-            val type = a.arg(2).takeUnless(LuaValue::isnil)?.let {
-                CoerceLuaToJava.coerce(it, okhttp3.MediaType::class.java) as okhttp3.MediaType?
-            }
-            java(a.checkjstring(1).toRequestBody(type))
-        }
-
-        // Shosetsu's value constructors: tables the host reads back (`confirm`: older scripts call setters).
-        listOf("Novel", "NovelInfo", "NovelChapter").forEach { kind ->
-            fn(kind) { a ->
-                (if (a.arg1().istable()) a.arg1() else LuaTable()).also {
-                    it["__kind"] =
-                        LuaValue.valueOf(kind)
-                }
-            }
-        }
-        fn("Listing") { a ->
-            LuaTable().also {
-                it["name"] = a.arg(1)
-                it["isIncrementing"] = a.arg(2)
-                it["getListing"] = a.arg(3)
-            }
-        }
-
-        // List helpers over Lua tables and Java lists (Jsoup Elements)
-        fn("map") { a -> LuaTable().also { out -> each(a.arg(1)) { v -> out.insert(0, a.checkfunction(2).call(v)) } } }
-        fn("filter") { a ->
-            LuaTable().also { out ->
-                each(a.arg(1)) { v -> if (a.checkfunction(2).call(v).toboolean()) out.insert(0, v) }
-            }
-        }
-        fn("first") { a ->
-            var found: LuaValue = LuaValue.NIL
-            each(a.arg(1)) { v -> if (found.isnil() && a.checkfunction(2).call(v).toboolean()) found = v }
-            found
-        }
-        fn("flatten") { a -> LuaTable().also { out -> each(a.arg(1)) { inner -> each(inner) { out.insert(0, it) } } } }
-        fn("map2flat") { a ->
-            LuaTable().also { out ->
-                each(a.arg(1)) { v ->
-                    each(a.checkfunction(2).call(v)) { w -> out.insert(0, a.checkfunction(3).call(w)) }
-                }
-            }
-        }
-    }
-
-    /** Calls [body] for each value of a Lua array table or a Java Iterable. */
+    /** Calls [body] for each value of a Lua array table or a Java list or array (Jsoup Elements). */
     fun each(value: LuaValue, body: (LuaValue) -> Unit) {
         when {
             value.istable() -> for (i in 1..value.length()) body(value[i])
-            value.isuserdata() -> (value.touserdata() as? Iterable<*>)?.forEach { body(java(it)) }
+            value.isuserdata() -> when (val o = value.touserdata()) {
+                is Iterable<*> -> o.forEach { body(CoerceJavaToLua.coerce(it)) }
+                is Array<*> -> o.forEach { body(CoerceJavaToLua.coerce(it)) }
+                else -> Unit
+            }
             else -> Unit
         }
     }
 }
 
-/** What `Request(req)` gives a script: `:code()`, `:body():string()`. Read eagerly so nothing is left open. */
-class ShosetsuResponse(private val status: Int, val text: String, val url: String) {
-    fun code(): Int = status
-    fun body(): Body = Body(text)
-
-    class Body(private val text: String) {
-        fun string(): String = text
+/** A novel or chapter as a script returns it: Shosetsu's Java object, or a plain Lua table with the same keys. */
+private fun LuaValue.field(name: String): LuaValue = when {
+    istable() -> get(name)
+    isuserdata() -> when (val o = touserdata()) {
+        is Novel.Info -> when (name) {
+            "title" -> LuaValue.valueOf(o.title.orEmpty())
+            "link" -> LuaValue.valueOf(o.link.orEmpty())
+            "imageURL" -> LuaValue.valueOf(o.imageURL.orEmpty())
+            "description" -> LuaValue.valueOf(o.description.orEmpty())
+            "status" -> CoerceJavaToLua.coerce(o.status)
+            "genres" -> CoerceJavaToLua.coerce(o.genres)
+            "authors" -> CoerceJavaToLua.coerce(o.authors)
+            "artists" -> CoerceJavaToLua.coerce(o.artists)
+            "chapters" -> CoerceJavaToLua.coerce(o.chapters)
+            else -> LuaValue.NIL
+        }
+        is Novel.Chapter -> when (name) {
+            "title" -> LuaValue.valueOf(o.title.orEmpty())
+            "link" -> LuaValue.valueOf(o.link.orEmpty())
+            "release" -> LuaValue.valueOf(o.release.orEmpty())
+            "order" -> LuaValue.valueOf(o.order)
+            else -> LuaValue.NIL
+        }
+        is Novel.Listing -> when (name) {
+            "name" -> LuaValue.valueOf(o.name)
+            "isIncrementing" -> LuaValue.valueOf(o.isIncrementing)
+            "getListing" -> o.getListing
+            else -> LuaValue.NIL
+        }
+        else -> LuaValue.NIL
     }
+    else -> LuaValue.NIL
+}
+
+/** A status as Shosetsu's `NovelStatus` (an enum) or a number: 0 publishing, 1 completed, 2 paused. */
+private fun statusKey(value: LuaValue): Int = when {
+    value.isnumber() -> value.toint()
+    value.isuserdata() -> (value.touserdata() as? Novel.Status)?.key ?: -1
+    else -> -1
 }
 
 internal class ShosetsuNovelSource(
     private val lua: ShosetsuLua,
-    private val table: LuaValue,
+    private val table: LuaTable,
+    id: Int,
     lang: String,
 ) : HostedNovelSource {
 
     private val mutex = Mutex()
     private val listings = table["listings"]
-    private val chapterType = table["chapterType"].optint(1)
+
+    /** Shosetsu's default is STRING (plain text). */
+    private val chapterType = table["chapterType"].let { v ->
+        when {
+            v.isnumber() -> v.toint()
+            v.isuserdata() -> (v.touserdata() as? Novel.ChapterType)?.key ?: 0
+            else -> 0
+        }
+    }
+
+    /** The page number Shosetsu gives a script for the first page. */
+    private val startIndex = table["startIndex"].optint(1)
+
+    /** The script's search filters, whose values (their defaults) Shosetsu passes in every listing and search. */
+    private val filters: List<Filter<*>> = ArrayList<Filter<*>>().also { out ->
+        val declared = table["searchFilters"]
+        if (declared.istable()) {
+            var k = LuaValue.NIL
+            while (true) {
+                val next = declared.next(k)
+                k = next.arg1()
+                if (k.isnil()) break
+                (next.arg(2).takeIf { it.isuserdata() }?.touserdata() as? Filter<*>)?.let(out::add)
+            }
+        }
+    }
 
     override val info = HostedSourceInfo(
-        id = SourceIds.of(ShosetsuHost.FORMAT, table["id"].checkint().toString()),
+        id = SourceIds.of(ShosetsuHost.FORMAT, id.toString()),
         name = table["name"].optjstring("Shosetsu extension"),
         lang = lang,
         format = ShosetsuHost.FORMAT,
@@ -298,15 +217,21 @@ internal class ShosetsuNovelSource(
     }
 
     private fun data(query: String?, page: Int) = LuaTable().also {
+        filters.mapify().forEach { (key, value) -> it[key] = CoerceJavaToLua.coerce(value) }
         if (query != null) it[ShosetsuHost.QUERY] = LuaValue.valueOf(query)
-        it[ShosetsuHost.PAGE] = LuaValue.valueOf(page)
+        it[ShosetsuHost.PAGE] = LuaValue.valueOf(startIndex + page - 1)
     }
 
     override suspend fun popular(page: Int): List<HostedNovelItem> = call {
-        val listing = if (listings.istable()) listings[1] else LuaValue.NIL
-        if (listing.isnil()) throw HostedSourceException("This source has no lists")
-        if (page > 1 && !listing["isIncrementing"].toboolean()) return@call emptyList()
-        novels((listing["getListing"] as LuaFunction).call(data(null, page)))
+        val listing = firstListing() ?: throw HostedSourceException("This source has no lists")
+        if (page > 1 && !listing.field("isIncrementing").toboolean()) return@call emptyList()
+        novels(listing.field("getListing").call(data(null, page)))
+    }
+
+    private fun firstListing(): LuaValue? = when {
+        listings.istable() -> listings[1].takeUnless(LuaValue::isnil)
+        listings.isuserdata() -> (listings.touserdata() as? Array<*>)?.firstOrNull()?.let(CoerceJavaToLua::coerce)
+        else -> null
     }
 
     override suspend fun search(query: String, page: Int): List<HostedNovelItem> = call {
@@ -318,23 +243,23 @@ internal class ShosetsuNovelSource(
     override suspend fun details(path: String): HostedNovel = call {
         val novel = table["parseNovel"].call(LuaValue.valueOf(path), LuaValue.TRUE)
         val chapters = ArrayList<HostedNovelChapter>()
-        lua.each(novel["chapters"]) { c ->
+        lua.each(novel.field("chapters")) { c ->
             chapters += HostedNovelChapter(
-                name = c["title"].optjstring(""),
-                path = c["link"].checkjstring(),
-                releaseTime = c["release"].optjstring(null)?.ifEmpty { null },
-                chapterNumber = c["order"].takeIf(LuaValue::isnumber)?.todouble(),
+                name = c.field("title").optjstring(""),
+                path = c.field("link").checkjstring(),
+                releaseTime = c.field("release").optjstring(null)?.ifEmpty { null },
+                chapterNumber = c.field("order").takeIf(LuaValue::isnumber)?.todouble(),
             )
         }
         HostedNovel(
             path = path,
-            name = novel["title"].optjstring(""),
-            cover = novel["imageURL"].optjstring(null)?.ifEmpty { null },
-            genres = strings(novel["genres"]).joinToString(", ").ifEmpty { null },
-            summary = novel["description"].optjstring(null)?.ifEmpty { null },
-            author = strings(novel["authors"]).joinToString(", ").ifEmpty { null },
-            artist = strings(novel["artists"]).joinToString(", ").ifEmpty { null },
-            status = when (novel["status"].optint(3)) {
+            name = novel.field("title").optjstring(""),
+            cover = novel.field("imageURL").optjstring(null)?.ifEmpty { null },
+            genres = strings(novel.field("genres")).joinToString(", ").ifEmpty { null },
+            summary = novel.field("description").optjstring(null)?.ifEmpty { null },
+            author = strings(novel.field("authors")).joinToString(", ").ifEmpty { null },
+            artist = strings(novel.field("artists")).joinToString(", ").ifEmpty { null },
+            status = when (statusKey(novel.field("status"))) {
                 0 -> "Ongoing"
                 1 -> "Completed"
                 2 -> "On Hiatus"
@@ -357,9 +282,9 @@ internal class ShosetsuNovelSource(
         val out = ArrayList<HostedNovelItem>()
         lua.each(list) { n ->
             out += HostedNovelItem(
-                name = n["title"].optjstring(""),
-                path = n["link"].checkjstring(),
-                cover = n["imageURL"].optjstring(null)?.ifEmpty { null },
+                name = n.field("title").optjstring(""),
+                path = n.field("link").checkjstring(),
+                cover = n.field("imageURL").optjstring(null)?.ifEmpty { null },
             )
         }
         return out
