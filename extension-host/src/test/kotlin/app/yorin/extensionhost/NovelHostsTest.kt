@@ -1,5 +1,6 @@
 package app.yorin.extensionhost
 
+import app.yorin.sourcehosts.SourceIds
 import app.yorin.tests.ireader.ExampleIReaderNovels
 import app.yorin.tests.kotatsu.ExampleComicsParser
 import kotlinx.serialization.json.Json
@@ -308,6 +309,9 @@ class NovelHostsTest {
 
     // ---- IReader ----
 
+    /** The example IReader source's own `id` (source/ExampleIReaderNovels.kt). */
+    private val IREADER_OWN_ID = 5311770000000000001L
+
     @Test
     fun `an IReader JAR installs and runs as a novel source`() {
         val cases = cases("ireader", "jvm-cases.json")
@@ -323,10 +327,16 @@ class NovelHostsTest {
         assertEquals(expected.str("id"), source.str("id"))
         assertTrue(source["novel"]!!.jsonPrimitive.boolean)
         val id = source.str("id")
+        // Listed under a namespaced id; the source's own id (what 0.1.12 and 0.1.13 listed) is its legacy id.
+        assertEquals(SourceIds.of("ireader", IREADER_OWN_ID.toString()).toString(), id)
+        assertEquals(listOf(IREADER_OWN_ID.toString()), source["legacyIds"]!!.jsonArray.map { it.jsonPrimitive.content })
 
         val byCall = cases["cases"]!!.jsonArray.map { it.jsonObject }.associateBy { it.str("call") }
         val popular = host.ok("popular", buildJsonObject { put("source", id); put("page", 1) }).jsonObject
         assertEquals(byCall["popular"]!!["expect"]!!.jsonArray.map { it.str("path") }, popular["mangas"]!!.jsonArray.map { it.str("url") })
+        // A saved novel that names the old id still reaches the source.
+        val byLegacy = host.ok("popular", buildJsonObject { put("source", IREADER_OWN_ID.toString()); put("page", 1) }).jsonObject
+        assertEquals(popular["mangas"], byLegacy["mangas"])
         val search = host.ok("search", buildJsonObject { put("source", id); put("page", 1); put("query", " paper moon") }).jsonObject
         assertEquals("Paper Moon", search["mangas"]!!.jsonArray[0].str("title"))
         val book = buildJsonObject { put("url", "/book/paper-moon"); put("title", "Paper Moon") }
@@ -337,6 +347,25 @@ class NovelHostsTest {
             putJsonObject("page") { put("index", 0); put("url", "/book/paper-moon/1") }
         }).str("text")
         assertEquals(byCall["text"]!!["expect"]!!.jsonPrimitive.content, text.replace(Regex(">\\s+<"), "><").trim())
+    }
+
+    @Test
+    fun `a second source with a taken id is left out and calls go to the first`() {
+        val cases = cases("kotatsu")
+        serve("kotatsu", cases["routes"]!!.jsonArray)
+        val host = host()
+        val jar = buildJar("kotatsu", classesRoot(ExampleComicsParser::class.java) to "app/yorin/tests/kotatsu")
+        // The same parser under two file names: both sources get the id of "kotatsu/<parser name>". Kotatsu files
+        // load in name order, so "first-parsers" is the first.
+        for (name in listOf("second-parsers", "first-parsers")) {
+            host.ok("hosted.install", buildJsonObject { put("format", "kotatsu"); put("path", jar.absolutePath); put("name", name) })
+        }
+        val sources = host.ok("sources").jsonArray
+        assertEquals(1, sources.size)
+        assertEquals("kotatsu:first-parsers", sources.single().str("pkgName"))
+        val installed = host.ok("installed").jsonArray.associateBy { it.str("pkgName") }
+        assertEquals(1, installed["kotatsu:first-parsers"]!!.jsonObject["sources"]!!.jsonArray.size)
+        assertEquals(0, installed["kotatsu:second-parsers"]!!.jsonObject["sources"]!!.jsonArray.size)
     }
 
     @Test

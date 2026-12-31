@@ -110,6 +110,9 @@ class HostedNovelCatalogue(
     @Suppress("unused")
     val isNovelSource: Boolean get() = true
 
+    /** Ids the source was listed under before ([HostedNovelSource.legacyIds]): saved novels that name one still find it. */
+    val legacyIds: List<Long> get() = hosted.legacyIds
+
     override suspend fun getPopularManga(page: Int): MangasPage = items(hosted.popular(page))
 
     override suspend fun getLatestUpdates(page: Int): MangasPage = MangasPage(emptyList(), false)

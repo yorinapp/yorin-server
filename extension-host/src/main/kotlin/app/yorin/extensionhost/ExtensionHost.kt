@@ -46,6 +46,8 @@ import java.io.File
 import java.io.IOException
 import java.net.URLClassLoader
 import java.util.Base64
+import java.util.Collections
+import java.util.IdentityHashMap
 
 /**
  * Runs Mihon (manga) and Aniyomi (anime) extensions: one entry point, [call], taking and returning JSON, the same on
@@ -191,7 +193,8 @@ class ExtensionHost @JvmOverloads constructor(
         "install" -> install(args)
         "installed" -> synchronized(this) {
             start()
-            JsonArray(loaded.values.map(::extensionJson) + hosted.installed().map(hosted::extension))
+            val hidden = shadowed()
+            JsonArray(loaded.values.map { extensionJson(it, hidden) } + hosted.installed().map { hosted.extension(it, hidden) })
         }
         "uninstall" -> args.string("pkgName").let { pkg ->
             if (hosted.owns(pkg)) {
@@ -203,7 +206,11 @@ class ExtensionHost @JvmOverloads constructor(
         }
         "sources" -> synchronized(this) {
             start()
-            JsonArray(loaded.values.flatMap(::sourcesJson) + hosted.installed().flatMap { l -> l.sources.map { hosted.source(it, l.pkgName) } })
+            val hidden = shadowed()
+            JsonArray(
+                loaded.values.flatMap { sourcesJson(it, hidden) } +
+                    hosted.installed().flatMap { l -> l.sources.filter { it !in hidden }.map { hosted.source(it, l.pkgName) } },
+            )
         }
         "hosted.repo", "hosted.install" -> hosted.call(method, args)
         "hosted.notLoaded" -> JsonArray(hosted.notLoaded().map(hosted::failure))
@@ -436,7 +443,7 @@ class ExtensionHost @JvmOverloads constructor(
             loaded[record.pkgName] = newly
             loadErrors.remove(record.pkgName)
             save()
-            return extensionJson(newly)
+            return extensionJson(newly, shadowed())
         } finally {
             tmp.delete()
         }
@@ -541,8 +548,47 @@ class ExtensionHost @JvmOverloads constructor(
             start()
             return loaded.values.firstNotNullOfOrNull { l -> l.sources.firstOrNull { it.id.toString() == id } }
                 ?: hosted.installed().firstNotNullOfOrNull { l -> l.sources.firstOrNull { it.id.toString() == id } }
+                ?: legacySource(id)
                 ?: throw HostException("unknownSource", "no source $id")
         }
+    }
+
+    /**
+     * A hosted source by an id it had before ([HostedNovelCatalogue.legacyIds]: an IReader source's own id, which
+     * 0.1.12 and 0.1.13 listed), when no source has that id now; so saved novels keep working until a client moves
+     * them to the new id. A source that now owns the id always wins.
+     */
+    private fun legacySource(id: String): Source? {
+        val n = id.toLongOrNull() ?: return null
+        return hosted.installed().firstNotNullOfOrNull { l ->
+            l.sources.firstOrNull { (it as? HostedNovelCatalogue)?.legacyIds?.contains(n) == true }
+        }
+    }
+
+    /** Source clashes already logged ("id pkg name"), so each is logged once. */
+    private val reportedClashes = HashSet<String>()
+
+    /**
+     * The sources left out (by identity) because an earlier source has their id: Mihon and Aniyomi extensions in
+     * install order, then the hosted ones (Kotatsu, Shosetsu, IReader). Calls already go to the first; this keeps
+     * `installed` and `sources` from listing an id twice. Each clash is logged once.
+     */
+    private fun shadowed(): Set<Any> {
+        val firstOwner = HashMap<Long, String>()
+        val out: MutableSet<Any> = Collections.newSetFromMap(IdentityHashMap())
+        fun visit(id: Long, name: String, pkgName: String, source: Any) {
+            val first = firstOwner.putIfAbsent(id, "$name ($pkgName)") ?: return
+            out += source
+            if (reportedClashes.add("$id $pkgName $name")) {
+                System.err.println("Source $name ($pkgName) has id $id, which $first already has; it is left out")
+            }
+        }
+        for (l in loaded.values) {
+            l.sources.forEach { visit(it.id, it.name, l.record.pkgName, it) }
+            l.animeSources.forEach { visit(it.id, it.name, l.record.pkgName, it) }
+        }
+        for (l in hosted.installed()) l.sources.forEach { visit(it.id, it.name, l.pkgName, it) }
+        return out
     }
 
     /** A manga or anime source by id. */
@@ -553,6 +599,7 @@ class ExtensionHost @JvmOverloads constructor(
             return loaded.values.firstNotNullOfOrNull { l ->
                 l.sources.firstOrNull { it.id.toString() == id } ?: l.animeSources.firstOrNull { it.id.toString() == id }
             } ?: hosted.installed().firstNotNullOfOrNull { l -> l.sources.firstOrNull { it.id.toString() == id } }
+                ?: legacySource(id)
                 ?: throw HostException("unknownSource", "no source $id")
         }
     }
@@ -815,7 +862,7 @@ class ExtensionHost @JvmOverloads constructor(
         }))
     }
 
-    private fun extensionJson(l: Loaded) = buildJsonObject {
+    private fun extensionJson(l: Loaded, hidden: Set<Any>) = buildJsonObject {
         val record = l.record
         put("pkgName", record.pkgName)
         put("family", record.family.code)
@@ -825,9 +872,9 @@ class ExtensionHost @JvmOverloads constructor(
         put("libVersion", record.libVersion)
         put("contentWarning", record.contentWarning.name)
         put("signatures", JsonArray(record.signatures.map(::JsonPrimitive)))
-        val langs = (l.sources.map { it.lang } + l.animeSources.map { it.lang }).toSet()
+        val langs = (l.sources.filter { it !in hidden }.map { it.lang } + l.animeSources.filter { it !in hidden }.map { it.lang }).toSet()
         put("lang", when (langs.size) { 0 -> ""; 1 -> langs.first(); else -> "all" })
-        put("sources", JsonArray(sourcesJson(l)))
+        put("sources", JsonArray(sourcesJson(l, hidden)))
         val notLoaded = l.sources.mapNotNull { s ->
             NovelSources.classify(s).takeIf { it.route == NovelSources.Route.NotLoaded }?.let { s to it.reason }
         }
@@ -841,9 +888,9 @@ class ExtensionHost @JvmOverloads constructor(
     }
 
     /** A Tsundoku source without a text reader is left out ([NovelSources]); the others are listed, novels flagged. */
-    private fun sourcesJson(l: Loaded): List<JsonObject> =
-        l.sources.filter { NovelSources.classify(it).route != NovelSources.Route.NotLoaded }.map { sourceJson(it, l.record) } +
-            l.animeSources.map { AnimeJson.source(it, l.record.pkgName) }
+    private fun sourcesJson(l: Loaded, hidden: Set<Any>): List<JsonObject> =
+        l.sources.filter { it !in hidden && NovelSources.classify(it).route != NovelSources.Route.NotLoaded }.map { sourceJson(it, l.record) } +
+            l.animeSources.filter { it !in hidden }.map { AnimeJson.source(it, l.record.pkgName) }
 
     private fun sourceJson(source: Source, record: InstalledRecord) = buildJsonObject {
         put("id", source.id.toString())

@@ -1,5 +1,5 @@
 {
-  "about": "The IReader adapter: IReader extensions run on the host's IReader API (ireader.core.*, Ktor on the app's OkHttp, Ksoup) and list under Novels (contracts/source-shims/README.md, IReader). Read with example-extension.json; the source is source/ExampleIReaderNovels.kt. `loader` is what the extension's source classes load as; `cases` run in order on the loaded source. `routes` answer the HTTP (anything else is 404). `expect` is the hosted model as JSON (numbers compare by value), `requests` the addresses fetched, in order. A source keeps its own `id`. Text pages become one escaped `<p>` per non-blank paragraph.",
+  "about": "The IReader adapter: IReader extensions run on the host's IReader API (ireader.core.*, Ktor on the app's OkHttp, Ksoup) and list under Novels (contracts/source-shims/README.md, IReader). Read with example-extension.json; the source is source/ExampleIReaderNovels.kt. `loader` is what the extension's source classes load as; `cases` run in order on the loaded source. `routes` answer the HTTP (anything else is 404). `expect` is the hosted model as JSON (numbers compare by value), `requests` the addresses fetched, in order. A source is listed under `SourceIds.of(\"ireader\", <its own id>)` (Mihon's MD5 rule over `ireader/<id>`), so it never shares an id with a Mihon or Tsundoku source for the same site. Text pages become one escaped `<p>` per non-blank paragraph.",
   "extension": "example-extension.json",
   "routes": [
     { "url": "https://ireader.example.test/latest?page=1", "file": "pages/latest.html" },
@@ -10,7 +10,7 @@
   "loader": {
     "expect": {
       "sources": [
-        { "id": 5311770000000000001, "name": "Example IReader Novels", "lang": "en", "format": "ireader", "section": "novels", "supportsLatest": false, "supportsSearch": true, "baseUrl": "https://ireader.example.test" }
+        { "id": 4529531979605870118, "name": "Example IReader Novels", "lang": "en", "format": "ireader", "section": "novels", "supportsLatest": false, "supportsSearch": true, "baseUrl": "https://ireader.example.test" }
       ],
       "notLoaded": [
         { "name": "Missing", "reason": "This IReader extension has no source Missing, so Yorin cannot add it" }

@@ -16,6 +16,10 @@ The extension host for Mihon (manga) and Aniyomi (anime) extensions, shared by Y
   `hosted.notLoaded`; then extensions of the host (`kotatsu:<file>`, `shosetsu:<id>`, the IReader package) with a
   `format`, Kotatsu parsers as manga sources with a settings screen, Shosetsu and IReader sources as novel sources.
   A Kotatsu or IReader file with dex code is converted with dex2jar first; a plain JAR loads as is.
+  Hosted source ids are namespaced (`SourceIds.of(format, key)`: Kotatsu's parser name, Shosetsu's id, an IReader
+  source's own id), so they never equal a Mihon or Tsundoku id; an IReader source lists its own id (what 0.1.12 and
+  0.1.13 listed) in `legacyIds`, and calls by that id still reach it while no source has it. A source whose id is
+  already taken (Mihon and Aniyomi extensions first, then hosted ones in load order) is left out and logged.
   A file dexed for Android before 7.0 calls D8's interface companions (`Interface$-CC`); the host writes them from
   its own interfaces (`hosted/DesugarCompanions`). Kotatsu's `evaluateJs` runs on Rhino, interpreted
   (`hosted/KotatsuJs`): a fresh scope per call with `window`, `atob`, `btoa` and a silent `console`, no Java, network

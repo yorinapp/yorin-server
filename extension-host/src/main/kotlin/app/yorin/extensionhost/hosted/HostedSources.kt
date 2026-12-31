@@ -599,7 +599,8 @@ class HostedSources(
 
     // ---- JSON forms (the host's `installed` and `sources` shapes) ----
 
-    fun extension(l: Loaded) = buildJsonObject {
+    /** [l] as `installed` lists it, without the sources in [hidden] (their id is taken by an earlier source). */
+    fun extension(l: Loaded, hidden: Set<Any> = emptySet()) = buildJsonObject {
         put("pkgName", l.pkgName)
         put("family", "manga")
         put("format", l.format)
@@ -609,9 +610,10 @@ class HostedSources(
         put("libVersion", 1.0)
         put("contentWarning", "SAFE")
         put("signatures", JsonArray(emptyList()))
-        val langs = l.sources.map { it.lang }.toSet()
+        val shown = l.sources.filter { it !in hidden }
+        val langs = shown.map { it.lang }.toSet()
         put("lang", when (langs.size) { 0 -> ""; 1 -> langs.first(); else -> "all" })
-        put("sources", JsonArray(l.sources.map { source(it, l.pkgName) }))
+        put("sources", JsonArray(shown.map { source(it, l.pkgName) }))
     }
 
     fun failure(f: Failed) = buildJsonObject {
@@ -636,7 +638,11 @@ class HostedSources(
             put("baseUrl", it.baseUrl)
         }
         // Shosetsu and IReader: Tsundoku-shaped, listed under Novels and read with `pageText`.
-        if (source is HostedNovelCatalogue) put("novel", true)
+        if (source is HostedNovelCatalogue) {
+            put("novel", true)
+            // The ids it had before (an IReader source's own id, 0.1.12 and 0.1.13): a client moves saved novels over.
+            if (source.legacyIds.isNotEmpty()) put("legacyIds", JsonArray(source.legacyIds.map { JsonPrimitive(it.toString()) }))
+        }
     }
 
     companion object {

@@ -9,6 +9,7 @@ import app.yorin.sourcehosts.HostedSourceException
 import app.yorin.sourcehosts.HostedSourceInfo
 import app.yorin.sourcehosts.NotLoaded
 import app.yorin.sourcehosts.NovelText
+import app.yorin.sourcehosts.SourceIds
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.okhttp.OkHttp
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
@@ -120,8 +121,9 @@ object IReaderHost {
 
 internal class IReaderNovelSource(private val source: CatalogSource) : HostedNovelSource {
 
+    // Namespaced: IReader's own id is Mihon's formula, so it would equal a Tsundoku source's for the same site.
     override val info = HostedSourceInfo(
-        id = source.id,
+        id = SourceIds.of(IReaderHost.FORMAT, source.id.toString()),
         name = source.name,
         lang = source.lang,
         format = IReaderHost.FORMAT,
@@ -130,6 +132,8 @@ internal class IReaderNovelSource(private val source: CatalogSource) : HostedNov
         supportsSearch = source.getFilters().any { it is Filter.Title },
         baseUrl = (source as? HttpSource)?.baseUrl,
     )
+
+    override val legacyIds: List<Long> = listOf(source.id)
 
     override suspend fun popular(page: Int): List<HostedNovelItem> =
         source.getMangaList(source.getListings().firstOrNull(), page).mangas.map(::item)
